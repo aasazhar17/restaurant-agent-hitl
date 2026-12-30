@@ -45,25 +45,27 @@ tools = [
 
 # --- 3. Initialize Groq Model ---
 GROQ_API_KEY = os.getenv("GROQ_API_KEY")
+PRIMARY_MODEL = os.getenv("GROQ_MODEL", "openai/gpt-oss-120b")
+FALLBACK_MODEL = os.getenv("GROQ_FALLBACK_MODEL", "openai/gpt-oss-20b")
 if not GROQ_API_KEY:
     print("CRITICAL: GROQ_API_KEY not found in .env file!")
     model_with_tools = None
 else:
     try:
         primary_model = ChatGroq(
-            model="llama-3.3-70b-versatile",
+            model=PRIMARY_MODEL,
             temperature=0,
             api_key=GROQ_API_KEY
         )
         fallback_model = ChatGroq(
-            model="llama-3.1-8b-instant",
+            model=FALLBACK_MODEL,
             temperature=0,
             api_key=GROQ_API_KEY
         )
         primary_with_tools = primary_model.bind_tools(tools)
         fallback_with_tools = fallback_model.bind_tools(tools)
         model_with_tools = primary_with_tools.with_fallbacks([fallback_with_tools])
-        print("Groq Llama model with tools (and llama-3.1-8b fallback) initialized successfully!")
+        print(f"Groq model '{PRIMARY_MODEL}' with tools (and '{FALLBACK_MODEL}' fallback) initialized successfully!")
     except Exception as e:
         print(f"Groq initialization failed: {e}")
         model_with_tools = None
