@@ -24,6 +24,25 @@ from db import (
 )
 from graph import graph, get_graph_diagram
 from langgraph.types import Command
+from langchain_core.messages import AIMessage
+
+
+def _sync_graph_event(thread_id: str, message: str, clear_pending: bool = False):
+    """Record dashboard actions (cancel/deliver/fallback approve) inside the thread's LangGraph state."""
+    if not thread_id:
+        return
+    config = {"configurable": {"thread_id": thread_id}}
+    try:
+        snapshot = graph.get_state(config)
+        # Only update if the thread already has a checkpoint (avoid polluting fresh threads)
+        if not snapshot or not snapshot.values:
+            return
+        updates = {"messages": [AIMessage(content=message)]}
+        if clear_pending:
+            updates["pending_approval"] = False
+        graph.update_state(config, updates)
+    except Exception as e:
+        print(f"Warning: could not sync graph state for {thread_id}: {e}")
 
 
 @asynccontextmanager
@@ -188,6 +207,12 @@ async def manager_approve(request: ApproveRequest):
             if not success:
                 raise HTTPException(status_code=400, detail=db_msg)
             final_msg = db_msg
+            status_word = "APPROVED" if decision_clean == "approve" else "REJECTED"
+            _sync_graph_event(
+                thread_id,
+                f"Dashboard Update: Order #{request.order_id} was {status_word} by the manager. Note: {request.note or 'None'}.",
+                clear_pending=True,
+            )
         
         # Reload order to get updated status and items
         updated_order = get_order_by_id(request.order_id)
@@ -209,8 +234,15 @@ async def manager_approve(request: ApproveRequest):
 @app.post("/cancel")
 async def cancel_order(request: CancelRequest):
     """Cancel an order and restore stock if approved."""
+    order = get_order_by_id(request.order_id)
     success, message = cancel_order_db(request.order_id)
     if success:
+        if order:
+            _sync_graph_event(
+                order["customer_thread_id"],
+                f"Dashboard Update: Order #{request.order_id} has been CANCELLED by the manager/dashboard. Any reserved stock has been restored.",
+                clear_pending=True,
+            )
         return {"message": message}
     else:
         raise HTTPException(status_code=400, detail=message)
@@ -246,6 +278,11 @@ async def partial_approve(request: PartialApproveRequest):
             final_msg = result["messages"][-1].content if result.get("messages") else message
         else:
             final_msg = message
+            _sync_graph_event(
+                thread_id,
+                f"Dashboard Update: Order #{request.order_id} was partially APPROVED by the manager. {message}",
+                clear_pending=True,
+            )
         
         return {
             "result": final_msg,
@@ -261,8 +298,15 @@ async def partial_approve(request: PartialApproveRequest):
 @app.post("/deliver")
 async def deliver_order(request: DeliverRequest):
     """Deliver an approved order."""
+    order = get_order_by_id(request.order_id)
     success = deliver_order_db(request.order_id)
     if success:
+        if order:
+            _sync_graph_event(
+                order["customer_thread_id"],
+                f"Dashboard Update: Order #{request.order_id} has been marked DELIVERED.",
+                clear_pending=False,
+            )
         return {"message": f"Order #{request.order_id} has been delivered successfully!"}
     else:
         raise HTTPException(status_code=400, detail="Order could not be delivered (must be in APPROVED status).")

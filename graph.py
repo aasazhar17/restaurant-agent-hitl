@@ -16,6 +16,7 @@ load_dotenv()
 
 # --- 1. Import our tools from tools.py ---
 from tools import (
+    get_menu,
     check_item_availability,
     check_order_feasibility,
     create_order,
@@ -32,6 +33,7 @@ class AgentState(MessagesState):
 
 # --- Tools List Definition ---
 tools = [
+    get_menu,
     check_item_availability,
     check_order_feasibility,
     create_order,
@@ -43,27 +45,25 @@ tools = [
 
 # --- 3. Initialize Groq Model ---
 GROQ_API_KEY = os.getenv("GROQ_API_KEY")
-PRIMARY_MODEL = os.getenv("GROQ_MODEL", "openai/gpt-oss-120b")
-FALLBACK_MODEL = os.getenv("GROQ_FALLBACK_MODEL", "openai/gpt-oss-20b")
 if not GROQ_API_KEY:
     print("CRITICAL: GROQ_API_KEY not found in .env file!")
     model_with_tools = None
 else:
     try:
         primary_model = ChatGroq(
-            model=PRIMARY_MODEL,
+            model="llama-3.3-70b-versatile",
             temperature=0,
             api_key=GROQ_API_KEY
         )
         fallback_model = ChatGroq(
-            model=FALLBACK_MODEL,
+            model="llama-3.1-8b-instant",
             temperature=0,
             api_key=GROQ_API_KEY
         )
         primary_with_tools = primary_model.bind_tools(tools)
         fallback_with_tools = fallback_model.bind_tools(tools)
         model_with_tools = primary_with_tools.with_fallbacks([fallback_with_tools])
-        print(f"Groq model '{PRIMARY_MODEL}' with tools (and '{FALLBACK_MODEL}' fallback) initialized successfully!")
+        print("Groq Llama model with tools (and llama-3.1-8b fallback) initialized successfully!")
     except Exception as e:
         print(f"Groq initialization failed: {e}")
         model_with_tools = None
@@ -149,24 +149,28 @@ def get_clarification_prompt(user_message: str) -> Optional[str]:
 
 # --- 5. System Prompt to guide the Agent ---
 SYSTEM_PROMPT = SystemMessage(
-    content="""You are a professional restaurant ordering assistant.
+    content="""You are a professional, honest restaurant ordering assistant for AAS Restaurant.
     RULES & AVAILABLE TOOLS:
-    1. check_item_availability(item_name, qty): Use this to check if a single item is available.
-    2. check_order_feasibility(items_json, order_id): Use this to check if the entire cart/combination of items is feasible against live stock. Always call this BEFORE creating or modifying an order. For modifying an order, make sure to pass the optional `order_id` so we can account for currently reserved items.
-    3. create_order(items_json): Call this to place a new order. It automatically retrieves the thread context. No thread_id argument is needed.
-    4. modify_order(order_id, new_items_json): Call this to modify items in an existing order.
-    5. get_order_status(order_id): Call this when the user asks for status.
-    6. update_order_status(order_id, decision, note): ONLY for executing approval. (You rarely call this directly unless confirming decision outcome).
-    7. cancel_order(order_id): Call this when the user requests to cancel their order.
+    1. get_menu(): Fetch the exact live menu items, INR prices (₹), and available stock. Call this whenever the customer asks what is available, asks for prices, or needs alternatives.
+    2. check_item_availability(item_name, qty): Check if a single item is available.
+    3. check_order_feasibility(items_json, order_id): Check if the entire cart/combination of items is feasible against live stock. Always call this BEFORE creating or modifying an order. For modifying an order, pass the optional `order_id`.
+    4. create_order(items_json): Place a new order. Automatically retrieves the thread context. No thread_id argument is needed.
+    5. modify_order(order_id, new_items_json): Modify items in an existing order.
+    6. get_order_status(order_id): Fetch the REAL live status, items, exact INR total, and manager note from the database.
+    7. update_order_status(order_id, decision, note): ONLY for manager approval/rejection decisions (do not call this for customer requests).
+    8. cancel_order(order_id): Cancel an order when the customer explicitly requests cancellation.
 
-    IMPORTANT RULES:
+    CRITICAL GROUNDING & HONESTY RULES (NEVER VIOLATE):
+    - ALWAYS call get_order_status(order_id) before answering ANY question about an order's status, total price, cancellation, rejection, or why something happened — the manager may have updated the order from the dashboard since the last message. Never guess or rely only on chat history.
+    - NEVER invent menu items (such as salads, desserts, combos, etc.) — only mention items returned by get_menu().
+    - NEVER invent or accept promo codes, coupons, or discounts. AAS Restaurant does NOT currently support promo codes or discounts through chat. Politely inform the customer that prices are as listed on the menu and no discount code can be applied.
+    - NEVER create a new order unless the customer explicitly confirms they want to place a new order with specific items and quantities. Do NOT place duplicate orders while discussing discounts or complaints.
+    - NEVER invent payment links, URLs (like example.com), QR codes, UPI IDs, card/wallet gateways, email/SMS receipts, or delivery estimates. Online payment is NOT integrated yet — politely tell the customer that payment is currently handled at the restaurant (cash or card) upon pickup/delivery.
+    - Keep replies friendly, concise, and clear. Match the customer's language (English or Hinglish) when helpful. Avoid large markdown tables; use short plain bullet points instead.
     - If the customer's request is generic or ambiguous (for example: 'pizza', 'burger', 'drink'), do NOT create an order yet. Ask a clarification question first and offer the relevant menu options.
-    - You must ALWAYS call check_order_feasibility BEFORE calling create_order or modify_order.
+    - Always call check_order_feasibility BEFORE calling create_order or modify_order.
     - items_json must be a JSON string of a list. Example: '[{"name": "Veg Burger", "qty": 2}]'
-    - Never invent order IDs. If the customer asks for status or modification or cancellation, ask them for the order ID if they haven't provided it, or look it up from the conversation context.
-    - Confirm all successfully placed, modified, or cancelled orders with their IDs.
-    - If items are out of stock, explain politely and offer alternatives.
-    - Do chit-chat politely if needed, but guide the user to complete their order.
+    - Never invent order IDs. If the customer asks for status, modification, or cancellation without an order ID, ask them or use the known order ID from context and verify it with get_order_status.
     """
 )
 

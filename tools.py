@@ -4,6 +4,7 @@ from typing import Optional
 import json
 from db import (
     get_item_by_name, 
+    get_menu_items_db,
     create_order_db, 
     get_order_by_id, 
     reject_order_db,
@@ -35,6 +36,38 @@ def _validate_and_resolve_items(items):
         resolved_name = _resolve_item_name(raw_name)
         resolved_items.append({"name": resolved_name, "qty": qty})
     return resolved_items, None
+
+
+def _format_order_total(items):
+    """Calculate exact total price in INR from live menu prices."""
+    total = 0.0
+    parts = []
+    for item in items:
+        db_item = get_item_by_name(item['name'])
+        qty = item['qty']
+        if db_item:
+            price = db_item['price']
+            line_total = price * qty
+            total += line_total
+            parts.append(f"{db_item['name']} x{qty} (₹{line_total:g})")
+        else:
+            parts.append(f"{item['name']} x{qty}")
+    return ", ".join(parts), total
+
+
+@tool
+def get_menu() -> str:
+    """
+    Fetch the live restaurant menu with exact item names, prices (INR), and available stock.
+    """
+    items = get_menu_items_db()
+    if not items:
+        return "The menu is currently empty."
+    lines = [
+        f"- {item['name']}: ₹{item['price']:g} ({item['available_qty']} in stock)"
+        for item in items
+    ]
+    return "Current Live Menu:\n" + "\n".join(lines)
 
 
 @tool
@@ -118,7 +151,11 @@ def create_order(items_json: str, config: RunnableConfig) -> str:
             if not get_item_by_name(item['name']):
                 return f"Error creating order: '{item['name']}' is not on the menu."
         order_id = create_order_db(thread_id, resolved_items)
-        return f"Order created with ID: {order_id}. Status: PENDING_APPROVAL. Waiting for manager approval."
+        summary, total = _format_order_total(resolved_items)
+        return (
+            f"Order created with ID: {order_id}. Status: PENDING_APPROVAL. "
+            f"Items: {summary}. Total: ₹{total:g}. Waiting for manager approval."
+        )
     except Exception as e:
         return f"Error creating order: {str(e)}"
 
@@ -131,7 +168,12 @@ def get_order_status(order_id: int) -> str:
     order = get_order_by_id(order_id)
     if not order:
         return f"Order #{order_id} not found."
-    return f"Order #{order_id}: Status = {order['status']}. Items = {order['items']}. Manager Note = '{order.get('manager_note', '')}'."
+    summary, total = _format_order_total(order['items'])
+    return (
+        f"Order #{order_id}: Status = {order['status']}. "
+        f"Items = {summary}. Total = ₹{total:g}. "
+        f"Manager Note = '{order.get('manager_note', '')}'."
+    )
 
 @tool
 def modify_order(order_id: int, new_items_json: str) -> str:

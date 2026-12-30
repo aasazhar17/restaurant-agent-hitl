@@ -106,6 +106,11 @@ def _get_menu_items():
     return [dict(row) for row in rows]
 
 
+def get_menu_items_db():
+    """Public helper returning all active menu items."""
+    return _get_menu_items()
+
+
 def get_item_by_name(name):
     """Fetch item by name with fuzzy matching and simple aliases."""
     if not name:

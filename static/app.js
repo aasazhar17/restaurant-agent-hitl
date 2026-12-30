@@ -126,6 +126,20 @@ function escapeHtml(text) {
     return div.innerHTML;
 }
 
+// Safely render lightweight Markdown (after HTML-escaping) for bot messages
+function formatBotMarkdown(text) {
+    let html = escapeHtml(text);
+    html = html.replace(/```([\s\S]*?)```/g, '<pre style="white-space:pre-wrap;background:rgba(0,0,0,0.25);padding:8px;border-radius:6px;margin:6px 0;"><code>$1</code></pre>');
+    html = html.replace(/`([^`\n]+)`/g, '<code style="background:rgba(255,255,255,0.08);padding:1px 5px;border-radius:4px;">$1</code>');
+    html = html.replace(/^###\s+(.+)$/gm, '<strong>$1</strong>');
+    html = html.replace(/^##\s+(.+)$/gm, '<strong>$1</strong>');
+    html = html.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
+    html = html.replace(/\*([^*\n]+)\*/g, '<em>$1</em>');
+    html = html.replace(/^\s*[-*]\s+(.+)$/gm, '• $1');
+    html = html.replace(/\n/g, '<br>');
+    return html;
+}
+
 // Refresh Menu Stock Table
 async function refreshMenu() {
     try {
@@ -326,7 +340,7 @@ async function sendMessage() {
         }
 
         // Add bot bubble
-        appendMessage('bot', escapeHtml(data.response || "I couldn't process that. Please try again."));
+        appendMessage('bot', formatBotMarkdown(data.response || "I couldn't process that. Please try again."));
 
         // Check if manager is required
         if (data.requires_manager) {
@@ -402,7 +416,7 @@ async function approveOrderDecision(orderId) {
         }
 
         // Post results back to conversational context
-        appendMessage('bot', `📢 <strong>Manager Decision on Order #${orderId}:</strong> APPROVED. ${escapeHtml(data.message || data.result)}`);
+        appendMessage('bot', `📢 <strong>Manager Decision on Order #${orderId}:</strong> APPROVED. ${formatBotMarkdown(data.message || data.result)}`);
 
         // Refresh UI
         refreshMenu();
@@ -440,7 +454,7 @@ async function submitDecision(orderId, decision) {
         }
 
         // Post decision results back in client chat to simulate system updates
-        appendMessage('bot', `📢 <strong>Manager Decision on Order #${orderId}:</strong> ${escapeHtml(decision.toUpperCase())}. Details: ${escapeHtml(data.result)}`);
+        appendMessage('bot', `📢 <strong>Manager Decision on Order #${orderId}:</strong> ${escapeHtml(decision.toUpperCase())}. Details: ${formatBotMarkdown(data.result)}`);
 
         // Refresh UI
         refreshMenu();
@@ -512,6 +526,11 @@ async function resetSystem() {
     try {
         const response = await fetch('/reset', { method: 'POST' });
         const data = await response.json();
+
+        if (!response.ok) {
+            alert(`Reset failed: ${data.detail || 'Unknown error'}`);
+            return;
+        }
 
         chatArea.innerHTML = `
             <div class="message bot-message">
