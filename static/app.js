@@ -119,6 +119,13 @@ function formatPrice(amount) {
     return `₹${amount}`;
 }
 
+// Escape HTML for user-supplied strings
+function escapeHtml(text) {
+    const div = document.createElement('div');
+    div.textContent = text == null ? '' : String(text);
+    return div.innerHTML;
+}
+
 // Refresh Menu Stock Table
 async function refreshMenu() {
     try {
@@ -179,7 +186,7 @@ async function refreshOrders() {
                 const card = document.createElement('div');
                 card.className = 'order-tracker-card';
 
-                const itemsStr = order.items.map(i => `${i.name} (x${i.qty})`).join(', ');
+                const itemsStr = order.items.map(i => `${escapeHtml(i.name)} (x${i.qty})`).join(', ');
                 const statusBadge = getStatusBadge(order.status);
 
                 let actionBtns = '';
@@ -195,7 +202,7 @@ async function refreshOrders() {
                     </button>`;
                 }
 
-                let noteHtml = order.manager_note ? `<div class="order-note"><i class="fa-solid fa-quote-left"></i> Note: ${order.manager_note}</div>` : '';
+                let noteHtml = order.manager_note ? `<div class="order-note"><i class="fa-solid fa-quote-left"></i> Note: ${escapeHtml(order.manager_note)}</div>` : '';
 
                 card.innerHTML = `
                     <div class="order-tracker-row">
@@ -241,8 +248,8 @@ async function refreshOrders() {
                 // Add checkboxes next to items for partial approvals!
                 const listItems = order.items.map(i => `
                     <li style="display: flex; align-items: center; gap: 8px; margin-bottom: 4px;">
-                        <input type="checkbox" class="hitl-item-check-${order.order_id}" value="${i.name}" checked style="cursor: pointer; width: 16px; height: 16px; accent-color: var(--primary);">
-                        <span>${i.name} <strong>x${i.qty}</strong></span>
+                        <input type="checkbox" class="hitl-item-check-${order.order_id}" value="${escapeHtml(i.name)}" checked style="cursor: pointer; width: 16px; height: 16px; accent-color: var(--primary);">
+                        <span>${escapeHtml(i.name)} <strong>x${i.qty}</strong></span>
                     </li>
                 `).join('');
 
@@ -313,8 +320,13 @@ async function sendMessage() {
         const data = await response.json();
         removeTypingIndicator(typingId);
 
+        if (!response.ok) {
+            appendMessage('bot', `❌ Error: ${escapeHtml(data.detail || 'Failed to process your request.')}`);
+            return;
+        }
+
         // Add bot bubble
-        appendMessage('bot', data.response);
+        appendMessage('bot', escapeHtml(data.response || "I couldn't process that. Please try again."));
 
         // Check if manager is required
         if (data.requires_manager) {
@@ -381,8 +393,16 @@ async function approveOrderDecision(orderId) {
             data = await response.json();
         }
 
+        if (!response.ok) {
+            alert(`Approval failed: ${data.detail || 'Unknown error'}`);
+            appendMessage('bot', `❌ <strong>Approval failed for Order #${orderId}:</strong> ${escapeHtml(data.detail || 'Unknown error')}`);
+            refreshMenu();
+            refreshOrders();
+            return;
+        }
+
         // Post results back to conversational context
-        appendMessage('bot', `📢 <strong>Manager Decision on Order #${orderId}:</strong> APPROVED. ${data.message || data.result}`);
+        appendMessage('bot', `📢 <strong>Manager Decision on Order #${orderId}:</strong> APPROVED. ${escapeHtml(data.message || data.result)}`);
 
         // Refresh UI
         refreshMenu();
@@ -411,8 +431,16 @@ async function submitDecision(orderId, decision) {
         });
         const data = await response.json();
 
+        if (!response.ok) {
+            alert(`Reject failed: ${data.detail || 'Unknown error'}`);
+            appendMessage('bot', `❌ <strong>Decision failed for Order #${orderId}:</strong> ${escapeHtml(data.detail || 'Unknown error')}`);
+            refreshMenu();
+            refreshOrders();
+            return;
+        }
+
         // Post decision results back in client chat to simulate system updates
-        appendMessage('bot', `📢 <strong>Manager Decision on Order #${orderId}:</strong> ${decision.toUpperCase()}. Details: ${data.result}`);
+        appendMessage('bot', `📢 <strong>Manager Decision on Order #${orderId}:</strong> ${escapeHtml(decision.toUpperCase())}. Details: ${escapeHtml(data.result)}`);
 
         // Refresh UI
         refreshMenu();
@@ -436,7 +464,12 @@ async function cancelOrder(orderId) {
         });
         const data = await response.json();
 
-        appendMessage('bot', `🚫 <strong>Order #${orderId} Cancelled!</strong> ${data.message}`);
+        if (!response.ok) {
+            alert(`Cancel failed: ${data.detail || 'Unknown error'}`);
+            return;
+        }
+
+        appendMessage('bot', `🚫 <strong>Order #${orderId} Cancelled!</strong> ${escapeHtml(data.message)}`);
 
         refreshMenu();
         refreshOrders();
@@ -457,7 +490,12 @@ async function deliverOrder(orderId) {
         });
         const data = await response.json();
 
-        appendMessage('bot', `📦 <strong>Order #${orderId} Delivered!</strong> Hope the customer enjoys their hot meal.`);
+        if (!response.ok) {
+            alert(`Deliver failed: ${data.detail || 'Unknown error'}`);
+            return;
+        }
+
+        appendMessage('bot', `📦 <strong>${escapeHtml(data.message || `Order #${orderId} Delivered!`)}</strong> Hope the customer enjoys their hot meal.`);
 
         refreshOrders();
         if (isVisualizerOpen) renderDiagram();
@@ -502,12 +540,13 @@ function appendMessage(sender, text) {
 
     const avatarHtml = isBot ? '<i class="fa-solid fa-robot"></i>' : '<i class="fa-solid fa-user"></i>';
     const senderName = isBot ? 'AAS Restaurant' : 'Customer';
+    const safeText = isBot ? text : escapeHtml(text);
 
     msgDiv.innerHTML = `
         <div class="msg-avatar">${avatarHtml}</div>
         <div class="msg-content-wrapper">
             <div class="msg-sender">${senderName}</div>
-            <div class="msg-text">${text}</div>
+            <div class="msg-text">${safeText}</div>
         </div>
     `;
     chatArea.appendChild(msgDiv);

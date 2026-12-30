@@ -1,13 +1,12 @@
 # server.py
+from contextlib import asynccontextmanager
 from fastapi import FastAPI, HTTPException
-from fastapi.responses import JSONResponse, FileResponse
+from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 from typing import Optional
 from pathlib import Path
-import json
 import os
-import uuid
 
 # Import schemas and db functions
 from schemas import ChatRequest, ApproveRequest
@@ -15,17 +14,26 @@ from db import (
     get_connection, 
     init_db, 
     get_order_by_id, 
-    create_order_db, 
     get_all_orders_db, 
     reset_db_db,
     deliver_order_db,
     cancel_order_db,
-    partial_approve_order_db
+    partial_approve_order_db,
+    approve_order_and_deduct_stock_db,
+    reject_order_db
 )
 from graph import graph, get_graph_diagram
 from langgraph.types import Command
 
-app = FastAPI(title="Restaurant Agent API with HITL", version="2.0")
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    init_db()
+    print("FastAPI Server with HITL & Static Assets is running!")
+    yield
+
+
+app = FastAPI(title="Restaurant Agent API with HITL", version="2.0", lifespan=lifespan)
 BASE_DIR = Path(__file__).resolve().parent
 STATIC_DIR = BASE_DIR / "static"
 
@@ -76,39 +84,58 @@ async def chat_endpoint(request: ChatRequest):
     config = {"configurable": {"thread_id": thread_id}}
     input_messages = {"messages": [("user", user_message)]}
     
+    # Check whether the thread was already paused before this message
+    prev_snapshot = graph.get_state(config)
+    prev_order_id = prev_snapshot.values.get("current_order_id") if prev_snapshot and prev_snapshot.values else None
+    prev_order = get_order_by_id(prev_order_id) if prev_order_id else None
+    prev_updated_at = prev_order.get("updated_at") if prev_order else None
+
     try:
         events = []
         # Stream the graph execution
         async for event in graph.astream(input_messages, config=config, stream_mode="values"):
-            if "messages" in event:
+            if "messages" in event and event["messages"]:
                 last_msg = event["messages"][-1]
-                if hasattr(last_msg, "content"):
-                    events.append(last_msg.content)
+                content = getattr(last_msg, "content", None)
+                if isinstance(content, str) and content.strip():
+                    events.append(content)
         
         # Check if the graph is paused at an interrupt (manager_review_node)
         state_snapshot = graph.get_state(config)
         next_nodes = state_snapshot.next
         
         if "manager_review_node" in next_nodes:
-            # Retrieve the most recent order_id created in this thread
-            conn = get_connection()
-            cursor = conn.cursor()
-            cursor.execute(
-                "SELECT order_id FROM orders WHERE customer_thread_id = ? ORDER BY created_at DESC LIMIT 1", 
-                (thread_id,)
+            # Prefer order_id tracked in graph state, fallback to latest updated order in this thread
+            order_id = state_snapshot.values.get("current_order_id") if state_snapshot.values else None
+            if not order_id:
+                conn = get_connection()
+                cursor = conn.cursor()
+                cursor.execute(
+                    "SELECT order_id FROM orders WHERE customer_thread_id = ? ORDER BY updated_at DESC, order_id DESC LIMIT 1", 
+                    (thread_id,)
+                )
+                row = cursor.fetchone()
+                conn.close()
+                order_id = row[0] if row else None
+
+            current_order = get_order_by_id(order_id) if order_id else None
+            is_new_or_modified = bool(
+                current_order
+                and current_order.get("status") == "PENDING_APPROVAL"
+                and (
+                    order_id != prev_order_id
+                    or current_order.get("updated_at") != prev_updated_at
+                )
             )
-            row = cursor.fetchone()
-            conn.close()
-            order_id = row[0] if row else None
             
             final_response = events[-1] if events else "Order sent for manager approval."
             
             return {
                 "response": final_response,
                 "order_id": order_id,
-                "status": "PENDING_APPROVAL",
-                "requires_manager": True,
-                "message": "Order requires manager approval before cooking."
+                "status": current_order["status"] if current_order else "PENDING_APPROVAL",
+                "requires_manager": is_new_or_modified,
+                "message": "Order requires manager approval before cooking." if is_new_or_modified else ""
             }
         else:
             final_response = events[-1] if events else "I couldn't process that. Please try again."
@@ -124,30 +151,58 @@ async def chat_endpoint(request: ChatRequest):
 async def manager_approve(request: ApproveRequest):
     """
     Resumes the LangGraph interrupt with the manager's decision.
+    Falls back to a direct DB update if the graph checkpoint is unavailable (e.g. after server restart).
     """
     order = get_order_by_id(request.order_id)
     if not order:
         raise HTTPException(status_code=404, detail="Order not found")
+
+    decision_clean = request.decision.strip().lower()
+    if decision_clean not in ("approve", "reject"):
+        raise HTTPException(status_code=400, detail="Invalid decision. Use 'approve' or 'reject'.")
         
     thread_id = order['customer_thread_id']
     config = {"configurable": {"thread_id": thread_id}}
     
     try:
-        # Resume using Command(resume=...)
-        result = await graph.ainvoke(
-            Command(resume={"decision": request.decision, "note": request.note}),
-            config=config
+        state_snapshot = graph.get_state(config)
+        paused_order_id = state_snapshot.values.get("current_order_id") if state_snapshot and state_snapshot.values else None
+        can_resume = (
+            state_snapshot
+            and "manager_review_node" in (state_snapshot.next or ())
+            and paused_order_id == request.order_id
         )
-        final_msg = result["messages"][-1].content if result.get("messages") else "Order processed."
+
+        if can_resume:
+            result = await graph.ainvoke(
+                Command(resume={"decision": decision_clean, "note": request.note}),
+                config=config
+            )
+            final_msg = result["messages"][-1].content if result.get("messages") else "Order processed."
+        else:
+            # Direct DB fallback (e.g., server restarted and MemorySaver was cleared, or another order is paused)
+            if decision_clean == "approve":
+                success, db_msg = approve_order_and_deduct_stock_db(request.order_id, request.note)
+            else:
+                success, db_msg = reject_order_db(request.order_id, request.note)
+            if not success:
+                raise HTTPException(status_code=400, detail=db_msg)
+            final_msg = db_msg
         
         # Reload order to get updated status and items
         updated_order = get_order_by_id(request.order_id)
+        if can_resume:
+            expected_status = "APPROVED" if decision_clean == "approve" else "REJECTED"
+            if updated_order and updated_order["status"] != expected_status:
+                raise HTTPException(status_code=400, detail=final_msg)
         
         return {
             "result": final_msg,
             "order_id": request.order_id,
             "status": updated_order["status"] if updated_order else "UNKNOWN"
         }
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
@@ -176,12 +231,21 @@ async def partial_approve(request: PartialApproveRequest):
         if not success:
             raise HTTPException(status_code=400, detail=message)
             
-        # 2. Resume the graph with 'approve' and note
-        result = await graph.ainvoke(
-            Command(resume={"decision": "approve", "note": f"{request.note} (Partial Approval)"}),
-            config=config
-        )
-        final_msg = result["messages"][-1].content if result.get("messages") else "Order processed."
+        # 2. Resume the graph only if it is currently paused on this order
+        state_snapshot = graph.get_state(config)
+        paused_order_id = state_snapshot.values.get("current_order_id") if state_snapshot and state_snapshot.values else None
+        if (
+            state_snapshot
+            and "manager_review_node" in (state_snapshot.next or ())
+            and paused_order_id == request.order_id
+        ):
+            result = await graph.ainvoke(
+                Command(resume={"decision": "approve", "note": f"{request.note} (Partial Approval)"}),
+                config=config
+            )
+            final_msg = result["messages"][-1].content if result.get("messages") else message
+        else:
+            final_msg = message
         
         return {
             "result": final_msg,
@@ -189,6 +253,8 @@ async def partial_approve(request: PartialApproveRequest):
             "status": "APPROVED",
             "message": message
         }
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
@@ -226,11 +292,6 @@ app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 async def serve_index():
     """Serve the root index page."""
     return FileResponse(STATIC_DIR / "index.html")
-
-@app.on_event("startup")
-async def startup_event():
-    init_db()
-    print("FastAPI Server with HITL & Static Assets is running!")
 
 if __name__ == "__main__":
     import uvicorn

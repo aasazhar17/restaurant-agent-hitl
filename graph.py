@@ -9,7 +9,7 @@ from langchain_groq import ChatGroq
 from langchain_core.runnables import RunnableConfig
 from dotenv import load_dotenv
 import os
-from db import get_connection
+from db import get_connection, get_order_by_id
 
 # Load environment variables (API key)
 load_dotenv()
@@ -43,25 +43,27 @@ tools = [
 
 # --- 3. Initialize Groq Model ---
 GROQ_API_KEY = os.getenv("GROQ_API_KEY")
+PRIMARY_MODEL = os.getenv("GROQ_MODEL", "openai/gpt-oss-120b")
+FALLBACK_MODEL = os.getenv("GROQ_FALLBACK_MODEL", "openai/gpt-oss-20b")
 if not GROQ_API_KEY:
     print("CRITICAL: GROQ_API_KEY not found in .env file!")
     model_with_tools = None
 else:
     try:
         primary_model = ChatGroq(
-            model="llama-3.3-70b-versatile",
+            model=PRIMARY_MODEL,
             temperature=0,
             api_key=GROQ_API_KEY
         )
         fallback_model = ChatGroq(
-            model="llama-3.1-8b-instant",
+            model=FALLBACK_MODEL,
             temperature=0,
             api_key=GROQ_API_KEY
         )
         primary_with_tools = primary_model.bind_tools(tools)
         fallback_with_tools = fallback_model.bind_tools(tools)
         model_with_tools = primary_with_tools.with_fallbacks([fallback_with_tools])
-        print("Groq Llama model with tools (and llama-3.1-8b fallback) initialized successfully!")
+        print(f"Groq model '{PRIMARY_MODEL}' with tools (and '{FALLBACK_MODEL}' fallback) initialized successfully!")
     except Exception as e:
         print(f"Groq initialization failed: {e}")
         model_with_tools = None
@@ -75,15 +77,18 @@ def get_clarification_prompt(user_message: str) -> Optional[str]:
     if not message:
         return None
 
+    # Do not hijack status checks, cancellations, or modifications referencing an existing order ID
+    non_order_intents = ["status", "track", "cancel", "where is", "order #", "modify order", "change order"]
+    if any(phrase in message for phrase in non_order_intents):
+        return None
+
     conn = get_connection()
     cursor = conn.cursor()
     cursor.execute("SELECT name FROM menu WHERE is_active = 1")
     menu_items = [row[0] for row in cursor.fetchall()]
     conn.close()
 
-    for item in menu_items:
-        if item.lower() in message:
-            return None
+    mentioned_items = [item for item in menu_items if item.lower() in message]
 
     category_aliases = {
         "pizza": ["pizza"],
@@ -91,13 +96,19 @@ def get_clarification_prompt(user_message: str) -> Optional[str]:
         "shake": ["shake"],
         "fries": ["fries"],
         "drink": ["drink", "coke", "cola", "soda"],
-        "food": ["food", "meal"],
-        "sandwich": ["sandwich"],
+    }
+
+    category_keywords = {
+        "pizza": ["pizza"],
+        "burger": ["burger"],
+        "shake": ["shake"],
+        "fries": ["fries"],
+        "drink": ["coca-cola", "cola", "coke", "shake", "drink", "soda", "juice"],
     }
 
     matched_categories = []
     for category, aliases in category_aliases.items():
-        if any(alias in message for alias in aliases):
+        if any(re.search(rf"\b{re.escape(alias)}s?\b", message) for alias in aliases):
             matched_categories.append(category)
 
     if not matched_categories:
@@ -105,8 +116,16 @@ def get_clarification_prompt(user_message: str) -> Optional[str]:
 
     clarification_parts = []
     for category in matched_categories:
-        relevant_items = [item for item in menu_items if category.lower() in item.lower()]
+        keywords = category_keywords[category]
+        relevant_items = [
+            item for item in menu_items
+            if any(kw in item.lower() for kw in keywords)
+        ]
         if not relevant_items:
+            continue
+
+        # Skip this category if the user already specified an exact menu item in it
+        if any(item in mentioned_items for item in relevant_items):
             continue
 
         options = ", ".join(relevant_items)
@@ -208,26 +227,23 @@ def tools_node(state: AgentState, config: RunnableConfig):
                     result = t.invoke(tool_args, config=config)
                     result_str = str(result)
                     
-                    # --- State Management: Extract order ID & set pending flag ---
-                    if tool_name in ["create_order", "modify_order"]:
-                        # Extract order ID from results (e.g. "Order created with ID: 123" or "Order #123 modified")
-                        match = re.search(r"Order (?:created with ID:|#)\s*(\d+)", result_str)
+                    # --- State Management: Extract order ID & set pending flag only on success ---
+                    if tool_name == "create_order":
+                        match = re.search(r"Order created with ID:\s*(\d+)", result_str)
                         if match:
                             new_order_id = int(match.group(1))
-                            pending_flag = True  # Resets to PENDING_APPROVAL
-                        else:
-                            # Fallback extraction
-                            nums = re.findall(r'\d+', result_str)
-                            if nums:
-                                new_order_id = int(nums[0])
-                                pending_flag = True
-                    
-                    if tool_name == "update_order_status":
-                        if "APPROVED" in result_str or "REJECTED" in result_str:
+                            pending_flag = True
+                    elif tool_name == "modify_order":
+                        match = re.search(r"Order #(\d+)\s+modified successfully", result_str)
+                        if match:
+                            new_order_id = int(match.group(1))
+                            pending_flag = True
+                    elif tool_name == "update_order_status":
+                        if "failed:" not in result_str.lower() and ("APPROVED" in result_str or "REJECTED" in result_str):
                             pending_flag = False
-                            
-                    if tool_name == "cancel_order":
-                        pending_flag = False
+                    elif tool_name == "cancel_order":
+                        if "CANCELLED successfully" in result_str:
+                            pending_flag = False
                     
                     outputs.append(ToolMessage(content=result_str, tool_call_id=tool_call['id']))
                     break
@@ -292,9 +308,13 @@ def should_continue(state: AgentState) -> Literal["tools_node", "manager_review_
     messages = state['messages']
     if messages and hasattr(messages[-1], 'tool_calls') and messages[-1].tool_calls:
         return "tools_node"
-    # If the order is still pending approval, route back to manager_review_node to interrupt/pause again.
+    # If the order is still pending approval in the DB, route back to manager_review_node to interrupt/pause again.
     if state.get('pending_approval', False):
-        return "manager_review_node"
+        order_id = state.get('current_order_id')
+        if order_id:
+            order = get_order_by_id(order_id)
+            if order and order.get('status') == 'PENDING_APPROVAL':
+                return "manager_review_node"
     return END
 
 def after_tools_router(state: AgentState) -> Literal["manager_review_node", "agent", END]:

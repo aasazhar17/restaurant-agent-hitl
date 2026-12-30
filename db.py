@@ -2,13 +2,15 @@ import sqlite3
 import json
 import re
 from datetime import datetime
+from pathlib import Path
 
-# Database file path
-DB_PATH = "data/restaurant.db"
+# Database file path (absolute, independent of current working directory)
+BASE_DIR = Path(__file__).resolve().parent
+DB_PATH = str(BASE_DIR / "data" / "restaurant.db")
 
 def get_connection():
     """Returns database connection with row factory configured."""
-    conn = sqlite3.connect(DB_PATH)
+    conn = sqlite3.connect(DB_PATH, timeout=10)
     conn.row_factory = sqlite3.Row
     return conn
 
@@ -80,8 +82,6 @@ def reset_db_db():
 ALIASES = {
     "coke": "Coca-Cola",
     "cola": "Coca-Cola",
-    "mobile": "Phone",
-    "phone": "Phone",
     "burger": "Veg Burger",
     "fries": "French Fries",
     "shake": "Mango Shake",
@@ -176,7 +176,7 @@ def get_all_orders_db():
     """Fetch all orders sorted by newest first."""
     conn = get_connection()
     cursor = conn.cursor()
-    cursor.execute("SELECT * FROM orders ORDER BY created_at DESC")
+    cursor.execute("SELECT * FROM orders ORDER BY created_at DESC, order_id DESC")
     rows = cursor.fetchall()
     conn.close()
     orders = []
@@ -235,6 +235,28 @@ def restore_stock(item_name, qty):
     finally:
         conn.close()
 
+def _aggregate_item_quantities(items):
+    """Validate positive integer quantities and sum duplicates by lowercase item name."""
+    if not isinstance(items, list) or not items:
+        return None, "Order must contain at least one item."
+    aggregated = {}
+    for item in items:
+        if not isinstance(item, dict) or 'name' not in item or 'qty' not in item:
+            return None, "Each item must have 'name' and 'qty'."
+        name = str(item['name']).strip()
+        qty = item['qty']
+        if not name:
+            return None, "Item name cannot be empty."
+        if isinstance(qty, bool) or not isinstance(qty, int) or qty <= 0:
+            return None, f"Invalid quantity for '{name}': must be a positive whole number."
+        key = name.lower()
+        if key in aggregated:
+            aggregated[key]['qty'] += qty
+        else:
+            aggregated[key] = {'name': name, 'qty': qty}
+    return list(aggregated.values()), None
+
+
 def approve_order_and_deduct_stock_db(order_id, note=""):
     """
     Approves an order and deducts inventory in a single SQLite transaction.
@@ -262,9 +284,13 @@ def approve_order_and_deduct_stock_db(order_id, note=""):
             return False, f"Cannot approve an order that is {old_status}. Only PENDING_APPROVAL orders can be approved."
             
         items = json.loads(order['items'])
+        aggregated_items, validation_err = _aggregate_item_quantities(items)
+        if validation_err:
+            conn.rollback()
+            return False, validation_err
         
         # 2. Check and deduct stock for each item
-        for item in items:
+        for item in aggregated_items:
             name = item['name']
             qty = item['qty']
             
@@ -303,6 +329,10 @@ def modify_order_in_db(order_id, new_items_list):
     Modifies an order. If it was APPROVED, restores stock before checking and applying modification.
     Sets status back to PENDING_APPROVAL. Returns (True, message) or (False, error_msg).
     """
+    aggregated_items, validation_err = _aggregate_item_quantities(new_items_list)
+    if validation_err:
+        return False, validation_err
+
     conn = get_connection()
     cursor = conn.cursor()
     try:
@@ -329,7 +359,7 @@ def modify_order_in_db(order_id, new_items_list):
                 cursor.execute("UPDATE menu SET available_qty = available_qty + ? WHERE LOWER(name) = LOWER(?)", (item['qty'], item['name']))
                 
         # 3. Check feasibility of new items
-        for item in new_items_list:
+        for item in aggregated_items:
             name = item['name']
             qty = item['qty']
             
@@ -371,10 +401,44 @@ def deliver_order_db(order_id):
         SET status = 'DELIVERED', updated_at = ?
         WHERE order_id = ? AND status = 'APPROVED'
     ''', (now, order_id))
-    changes = conn.total_changes
+    changes = cursor.rowcount
     conn.commit()
     conn.close()
     return changes > 0
+
+def reject_order_db(order_id, note=""):
+    """Transition a PENDING_APPROVAL order to REJECTED safely."""
+    conn = get_connection()
+    cursor = conn.cursor()
+    try:
+        cursor.execute("BEGIN TRANSACTION")
+        cursor.execute("SELECT status FROM orders WHERE order_id = ?", (order_id,))
+        row = cursor.fetchone()
+        if not row:
+            conn.rollback()
+            return False, "Order not found."
+
+        old_status = row[0]
+        if old_status == 'REJECTED':
+            conn.rollback()
+            return True, "Order is already rejected."
+        if old_status != 'PENDING_APPROVAL':
+            conn.rollback()
+            return False, f"Cannot reject an order that is {old_status}. Only PENDING_APPROVAL orders can be rejected."
+
+        now = datetime.now().isoformat()
+        cursor.execute('''
+            UPDATE orders
+            SET status = 'REJECTED', manager_note = ?, updated_at = ?
+            WHERE order_id = ?
+        ''', (note, now, order_id))
+        conn.commit()
+        return True, "Order rejected successfully."
+    except Exception as e:
+        conn.rollback()
+        return False, f"Database error during rejection: {str(e)}"
+    finally:
+        conn.close()
 
 def update_order_status_db(order_id, new_status, note=""):
     """Normal status updates (e.g. DRAFT or REJECTED) without complex transaction."""
@@ -482,11 +546,12 @@ def partial_approve_order_db(order_id, approved_item_names, note=""):
             
         items = json.loads(order['items'])
         
-        # 2. Filter approved items & rejected items
+        # 2. Filter approved items & rejected items (case-insensitive)
+        normalized_approved = {str(n).strip().lower() for n in approved_item_names}
         approved_items = []
         rejected_items = []
         for item in items:
-            if item['name'] in approved_item_names:
+            if item['name'].strip().lower() in normalized_approved:
                 approved_items.append(item)
             else:
                 rejected_items.append(item)
@@ -494,9 +559,14 @@ def partial_approve_order_db(order_id, approved_item_names, note=""):
         if not approved_items:
             conn.rollback()
             return False, "Cannot partially approve with 0 items. Please reject the order instead."
+
+        aggregated_approved, validation_err = _aggregate_item_quantities(approved_items)
+        if validation_err:
+            conn.rollback()
+            return False, validation_err
             
         # 3. Check and deduct stock for approved items only
-        for item in approved_items:
+        for item in aggregated_approved:
             name = item['name']
             qty = item['qty']
             
