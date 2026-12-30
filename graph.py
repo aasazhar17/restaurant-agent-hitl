@@ -17,6 +17,7 @@ load_dotenv()
 # --- 1. Import our tools from tools.py ---
 from tools import (
     get_menu,
+    get_my_orders,
     check_item_availability,
     check_order_feasibility,
     create_order,
@@ -31,15 +32,16 @@ class AgentState(MessagesState):
     current_order_id: Optional[int] = None
     pending_approval: bool = False
 
-# --- Tools List Definition ---
+# --- Tools List Definition (Customer-facing LLM CANNOT call update_order_status) ---
+# True HITL enforcement: only manager_review_node / manager API endpoints can approve or reject.
 tools = [
     get_menu,
+    get_my_orders,
     check_item_availability,
     check_order_feasibility,
     create_order,
     get_order_status,
     modify_order,
-    update_order_status,
     cancel_order
 ]
 
@@ -79,9 +81,15 @@ def get_clarification_prompt(user_message: str) -> Optional[str]:
     if not message:
         return None
 
-    # Do not hijack status checks, cancellations, or modifications referencing an existing order ID
-    non_order_intents = ["status", "track", "cancel", "where is", "order #", "modify order", "change order"]
-    if any(phrase in message for phrase in non_order_intents):
+    # Do not hijack status checks, cancellations, modifications, menu questions, or non-ordering queries
+    non_order_intents = [
+        "status", "track", "cancel", "where is", "order #", "modify order", "change order",
+        "menu", "price", "cost", "how much", "available", "have", "list", "options",
+        "recommend", "suggest", "discount", "promo", "coupon", "payment", "pay", "which", "what"
+    ]
+    if any(phrase in message for phrase in non_order_intents) or "?" in message and not any(
+        w in message for w in ["order", "want", "give", "get", "add"]
+    ):
         return None
 
     conn = get_connection()
@@ -154,25 +162,27 @@ SYSTEM_PROMPT = SystemMessage(
     content="""You are a professional, honest restaurant ordering assistant for AAS Restaurant.
     RULES & AVAILABLE TOOLS:
     1. get_menu(): Fetch the exact live menu items, INR prices (₹), and available stock. Call this whenever the customer asks what is available, asks for prices, or needs alternatives.
-    2. check_item_availability(item_name, qty): Check if a single item is available.
-    3. check_order_feasibility(items_json, order_id): Check if the entire cart/combination of items is feasible against live stock. Always call this BEFORE creating or modifying an order. For modifying an order, pass the optional `order_id`.
-    4. create_order(items_json): Place a new order. Automatically retrieves the thread context. No thread_id argument is needed.
-    5. modify_order(order_id, new_items_json): Modify items in an existing order.
-    6. get_order_status(order_id): Fetch the REAL live status, items, exact INR total, and manager note from the database.
-    7. update_order_status(order_id, decision, note): ONLY for manager approval/rejection decisions (do not call this for customer requests).
+    2. get_my_orders(): Fetch ALL orders belonging to the current customer session (IDs, statuses, items, exact INR totals, manager notes). Call this when the customer asks about "my order" without giving an order ID.
+    3. check_item_availability(item_name, qty): Check if a single item is available.
+    4. check_order_feasibility(items_json, order_id): Check if the entire cart/combination of items is feasible against live stock. Always call this BEFORE creating or modifying an order. For modifying an order, pass the optional `order_id`.
+    5. create_order(items_json): Place a new order (status starts as PENDING_APPROVAL for manager review). Automatically retrieves the thread context and validates stock.
+    6. modify_order(order_id, new_items_json): Modify items in an existing order (resets status to PENDING_APPROVAL).
+    7. get_order_status(order_id): Fetch the REAL live status, items, exact INR total, and manager note from the database.
     8. cancel_order(order_id): Cancel an order when the customer explicitly requests cancellation.
 
+    NOTE: Manager approval and rejection happen strictly through the Manager HITL Dashboard. You do NOT have permission to approve or reject orders yourself.
+
     CRITICAL GROUNDING & HONESTY RULES (NEVER VIOLATE):
-    - ALWAYS call get_order_status(order_id) before answering ANY question about an order's status, total price, cancellation, rejection, or why something happened — the manager may have updated the order from the dashboard since the last message. Never guess or rely only on chat history.
+    - ALWAYS call get_order_status(order_id) (or get_my_orders() if no ID was given) before answering ANY question about an order's status, total price, cancellation, rejection, or why something happened — the manager may have updated the order from the dashboard since the last message. Never guess or rely only on chat history.
     - NEVER invent menu items (such as salads, desserts, combos, etc.) — only mention items returned by get_menu().
     - NEVER invent or accept promo codes, coupons, or discounts. AAS Restaurant does NOT currently support promo codes or discounts through chat. Politely inform the customer that prices are as listed on the menu and no discount code can be applied.
     - NEVER create a new order unless the customer explicitly confirms they want to place a new order with specific items and quantities. Do NOT place duplicate orders while discussing discounts or complaints.
     - NEVER invent payment links, URLs (like example.com), QR codes, UPI IDs, card/wallet gateways, email/SMS receipts, or delivery estimates. Online payment is NOT integrated yet — politely tell the customer that payment is currently handled at the restaurant (cash or card) upon pickup/delivery.
     - Keep replies friendly, concise, and clear. Match the customer's language (English or Hinglish) when helpful. Avoid large markdown tables; use short plain bullet points instead.
-    - If the customer's request is generic or ambiguous (for example: 'pizza', 'burger', 'drink'), do NOT create an order yet. Ask a clarification question first and offer the relevant menu options.
+    - If the customer's request is generic or ambiguous (for example: 'I want pizza', 'give me a burger'), do NOT create an order yet. Ask a clarification question first and offer the relevant menu options from get_menu().
     - Always call check_order_feasibility BEFORE calling create_order or modify_order.
     - items_json must be a JSON string of a list. Example: '[{"name": "Veg Burger", "qty": 2}]'
-    - Never invent order IDs. If the customer asks for status, modification, or cancellation without an order ID, ask them or use the known order ID from context and verify it with get_order_status.
+    - Never invent order IDs. If the customer asks for status, modification, or cancellation without an order ID, call get_my_orders() first.
     """
 )
 
@@ -206,7 +216,13 @@ def agent_node(state: AgentState, config: RunnableConfig):
         print("=== LLM ERROR OCCURRED ===")
         traceback.print_exc()
         print("=" * 60)
-        error_msg = f"Sorry, I encountered a technical error ({type(e).__name__}). Please try again."
+        err_name = type(e).__name__
+        if err_name == "RateLimitError":
+            error_msg = "Sorry, the AI service is temporarily busy (rate limit). Please wait a few seconds and try again."
+        elif err_name == "AuthenticationError":
+            error_msg = "System Error: Invalid Groq API key configured on the server."
+        else:
+            error_msg = f"Sorry, I encountered a technical error ({err_name}). Please try again."
         return {"messages": [AIMessage(content=error_msg)]}
 
 # --- 7. Tools Node (Executes tool calls and updates state) ---
@@ -287,17 +303,20 @@ def manager_review_node(state: AgentState):
     if isinstance(decision_data, dict) and "decision" in decision_data:
         decision = decision_data.get("decision", "reject")
         note = decision_data.get("note", "")
-        
-        # Call the update_order_status tool to apply the decision
-        try:
-            result = update_order_status.invoke({
-                "order_id": order_id,
-                "decision": decision,
-                "note": note
-            })
-        except Exception as e:
-            result = f"Failed to update order: {str(e)}"
-        
+
+        # If the API endpoint already applied a partial approval in DB, don't re-invoke update_order_status
+        if decision_data.get("already_applied"):
+            result = decision_data.get("details", f"Order #{order_id} updated.")
+        else:
+            try:
+                result = update_order_status.invoke({
+                    "order_id": order_id,
+                    "decision": decision,
+                    "note": note
+                })
+            except Exception as e:
+                result = f"Failed to update order: {str(e)}"
+
         return {
             "messages": [AIMessage(content=f"Manager decision processed: {decision.upper()}. Details: {result}")],
             "pending_approval": False
@@ -375,6 +394,15 @@ graph = builder.compile(checkpointer=memory)
 
 def get_graph_diagram():
     return graph.get_graph().draw_mermaid()
+
+
+def reset_graph_memory():
+    """Clear all in-memory LangGraph thread checkpoints (used on system reset)."""
+    if hasattr(memory, "storage"):
+        memory.storage.clear()
+    if hasattr(memory, "writes"):
+        memory.writes.clear()
+
 
 if __name__ == "__main__":
     print("Graph compiled successfully with MemorySaver!")

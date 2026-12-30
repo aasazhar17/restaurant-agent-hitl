@@ -22,9 +22,9 @@ from db import (
     approve_order_and_deduct_stock_db,
     reject_order_db
 )
-from graph import graph, get_graph_diagram
+from graph import graph, get_graph_diagram, reset_graph_memory
 from langgraph.types import Command
-from langchain_core.messages import AIMessage
+from langchain_core.messages import AIMessage, HumanMessage
 
 
 def _sync_graph_event(thread_id: str, message: str, clear_pending: bool = False):
@@ -67,6 +67,32 @@ class PartialApproveRequest(BaseModel):
     order_id: int
     approved_items: list
     note: Optional[str] = ""
+
+@app.get("/health")
+async def health_check():
+    """Lightweight health check endpoint for uptime monitoring."""
+    return {"status": "ok"}
+
+@app.get("/history/{thread_id}")
+async def get_history(thread_id: str):
+    """Return visible customer and assistant chat history for a thread."""
+    try:
+        config = {"configurable": {"thread_id": thread_id}}
+        snapshot = graph.get_state(config)
+        history = []
+        if snapshot and snapshot.values and snapshot.values.get("messages"):
+            for msg in snapshot.values["messages"]:
+                if isinstance(msg, HumanMessage):
+                    content = msg.content if isinstance(msg.content, str) else str(msg.content)
+                    if content.strip():
+                        history.append({"sender": "user", "text": content})
+                elif isinstance(msg, AIMessage):
+                    content = msg.content if isinstance(msg.content, str) else str(msg.content)
+                    if content.strip():
+                        history.append({"sender": "bot", "text": content})
+        return {"thread_id": thread_id, "messages": history}
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
 
 @app.get("/menu")
 async def get_menu():
@@ -272,7 +298,12 @@ async def partial_approve(request: PartialApproveRequest):
             and paused_order_id == request.order_id
         ):
             result = await graph.ainvoke(
-                Command(resume={"decision": "approve", "note": f"{request.note} (Partial Approval)"}),
+                Command(resume={
+                    "decision": "approve",
+                    "note": f"{request.note} (Partial Approval)".strip(),
+                    "already_applied": True,
+                    "details": message
+                }),
                 config=config
             )
             final_msg = result["messages"][-1].content if result.get("messages") else message
@@ -313,10 +344,11 @@ async def deliver_order(request: DeliverRequest):
 
 @app.post("/reset")
 async def reset_database():
-    """Resets the DB to seed state."""
+    """Resets the DB to seed state and clears in-memory LangGraph checkpoints."""
     try:
         reset_db_db()
-        return {"message": "Database reset and seeded successfully!"}
+        reset_graph_memory()
+        return {"message": "Database and conversation memory reset successfully!"}
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 

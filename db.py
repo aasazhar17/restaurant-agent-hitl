@@ -164,31 +164,70 @@ def get_item_by_name(name):
 
     return None
 
+def _attach_order_total(order, price_map):
+    """Compute server-side total price (INR) for an order dict."""
+    total = 0.0
+    for item in order.get('items', []):
+        price = price_map.get(item['name'].lower(), 0.0)
+        total += price * item['qty']
+    order['total_price'] = round(total, 2)
+    return order
+
+
+def _get_price_map(conn):
+    cursor = conn.cursor()
+    cursor.execute("SELECT name, price FROM menu")
+    return {row[0].lower(): float(row[1]) for row in cursor.fetchall()}
+
+
 def get_order_by_id(order_id):
-    """Fetch order details and parse JSON items."""
+    """Fetch order details, parse JSON items, and compute server-side total_price."""
     conn = get_connection()
     cursor = conn.cursor()
     cursor.execute("SELECT * FROM orders WHERE order_id = ?", (order_id,))
     row = cursor.fetchone()
+    if not row:
+        conn.close()
+        return None
+    price_map = _get_price_map(conn)
     conn.close()
-    if row:
-        order = dict(row)
-        order['items'] = json.loads(order['items'])
-        return order
-    return None
+    order = dict(row)
+    order['items'] = json.loads(order['items'])
+    return _attach_order_total(order, price_map)
 
-def get_all_orders_db():
-    """Fetch all orders sorted by newest first."""
+
+def get_orders_by_thread_db(thread_id):
+    """Fetch orders belonging to a specific customer thread, newest first."""
     conn = get_connection()
     cursor = conn.cursor()
-    cursor.execute("SELECT * FROM orders ORDER BY created_at DESC, order_id DESC")
+    cursor.execute(
+        "SELECT * FROM orders WHERE customer_thread_id = ? ORDER BY created_at DESC, order_id DESC",
+        (thread_id,)
+    )
     rows = cursor.fetchall()
+    price_map = _get_price_map(conn)
     conn.close()
     orders = []
     for row in rows:
         order = dict(row)
         order['items'] = json.loads(order['items'])
-        orders.append(order)
+        orders.append(_attach_order_total(order, price_map))
+    return orders
+
+
+def get_all_orders_db():
+    """Fetch all orders sorted by newest first, with server-side total_price."""
+    conn = get_connection()
+    cursor = conn.cursor()
+    cursor.execute("SELECT * FROM orders ORDER BY created_at DESC, order_id DESC")
+    rows = cursor.fetchall()
+    price_map = _get_price_map(conn)
+    conn.close()
+    orders = []
+    for row in rows:
+        order = dict(row)
+        order['items'] = json.loads(order['items'])
+        orders.append(_attach_order_total(order, price_map))
     return orders
 
 def create_order_db(thread_id, items_list):
@@ -595,7 +634,12 @@ def partial_approve_order_db(order_id, approved_item_names, note=""):
         
         # Format manager note to document partial approval
         rejected_str = ", ".join([f"{item['name']} (x{item['qty']})" for item in rejected_items])
-        full_note = f"{note} [Partially Approved. Rejected items: {rejected_str}]" if rejected_items else note
+        note_clean = (note or "").strip()
+        if rejected_items:
+            prefix = f"{note_clean} " if note_clean else ""
+            full_note = f"{prefix}[Partially Approved. Rejected items: {rejected_str}]"
+        else:
+            full_note = note_clean
         
         cursor.execute('''
             UPDATE orders 

@@ -59,37 +59,63 @@ The system enforces a strict, finite state machine for orders:
    pip install fastapi uvicorn langchain-core langgraph langchain-groq python-dotenv aiofiles
    ```
 
-3. **Configure API Key**:
-   Create a `.env` file in the root directory (one is already prepared with a valid key for evaluation):
+3. **Configure Environment Variables**:
+   Create a `.env` file in the root directory:
    ```env
    GROQ_API_KEY="your-groq-api-key"
+   # Optional model overrides (defaults shown):
+   GROQ_MODEL="openai/gpt-oss-120b"
+   GROQ_FALLBACK_MODEL="openai/gpt-oss-20b"
    ```
 
 ---
 
-## 🚀 Running the Project
+## Running the Project
 
 ### 1. Run Automated Verification Tests
-We have built a test suite (`test_system.py`) that exercises all order lifecycle states, stock deduction, and modification-triggered restorations.
-Run it using:
+Run both test suites (`test_system.py` and `test_edge_cases.py`):
 ```bash
 .\venv\Scripts\python.exe test_system.py
+.\venv\Scripts\python.exe test_edge_cases.py
 ```
-*This validates the database transaction integrity and outputs step-by-step confirmation of stock deductions and restorations.*
 
 ### 2. Start the Backend Server
 Start the FastAPI server:
 ```bash
-.\venv\Scripts\python.exe server.py
+.\venv\Scripts\python.exe main.py
 ```
-The server will bind to `http://127.0.0.1:8000` and initialize/seed the database.
+The server binds to `http://127.0.0.1:8000` (or `$HOST:$PORT` in deployment) and initializes/seeds the database.
 
 ### 3. Open the Dashboard Frontend
 Open your browser and navigate to:
 ```
 http://127.0.0.1:8000
 ```
-This launches the split-screen UI!
+API docs are available at `http://127.0.0.1:8000/docs`.
+
+---
+
+## Key Security & Reliability Guarantees
+- **True HITL Enforcement**: The customer-facing LLM cannot invoke `update_order_status`; only manager dashboard endpoints and `manager_review_node` can approve or reject orders.
+- **Session Isolation**: `get_order_status`, `modify_order`, `cancel_order`, and `check_order_feasibility` verify that orders belong to the calling customer's `thread_id`.
+- **Grounded Responses (Anti-Hallucination)**: Live menu (`get_menu`), session orders (`get_my_orders`), and server-computed INR totals prevent fabricated items, prices, promo codes, or payment links.
+- **Dashboard ↔ Agent Sync**: Cancelling, delivering, or approving from the manager dashboard syncs into the thread's LangGraph state so the bot never reports stale statuses.
+- **Transactional Stock Control**: Stock deduction, restoration, duplicate-item merging, and partial approvals run inside SQLite transactions with positive-integer quantity validation.
+
+---
+
+## API Endpoints
+- `GET /health` — Health check
+- `GET /menu` — Active menu items & stock
+- `GET /orders` — All orders with server-computed `total_price`
+- `GET /history/{thread_id}` — Chat history for a customer session
+- `POST /chat` — Send message to the LangGraph agent
+- `POST /approve` — Approve or reject a pending order
+- `POST /partial-approve` — Approve selected items from a pending order
+- `POST /cancel` — Cancel an order (restores stock if approved)
+- `POST /deliver` — Mark an approved order as delivered
+- `POST /reset` — Reset database and clear LangGraph memory
+- `GET /diagram` — Mermaid diagram of the LangGraph workflow
 
 ---
 
@@ -101,7 +127,7 @@ Use the following suggestions to test the application in the web UI:
    - Ask: *"I want to order 2 Veg Burgers and 1 Coca-Cola."*
    - The bot checks stock and replies that the order is pending manager approval.
    - On the right panel, see the order pop up in the **Manager HITL Deck**.
-   - Type a note (optional) and click **Approve & Cook**.
+   - Type a note (optional) and click **Process Approval**.
    - Notice the status updates to `APPROVED` and the stock counts for Veg Burger and Coca-Cola decrement immediately.
 
 2. **Infeasible Path (Stock Limit Blocked)**:

@@ -35,6 +35,7 @@ document.addEventListener('DOMContentLoaded', () => {
     currentThreadId = threadIdSelect.value;
     refreshMenu();
     refreshOrders();
+    loadThreadHistory(currentThreadId);
 
     // Set default tab on mobile viewports
     if (window.innerWidth <= 1024) {
@@ -49,16 +50,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
     threadIdSelect.addEventListener('change', (e) => {
         currentThreadId = e.target.value;
-        // Clear chat area and insert welcome message for new thread context
-        chatArea.innerHTML = `
-            <div class="message bot-message">
-                <div class="msg-avatar"><i class="fa-solid fa-robot"></i></div>
-                <div class="msg-content-wrapper">
-                    <div class="msg-sender">AAS Restaurant</div>
-                    <div class="msg-text">Switched to session <strong>${currentThreadId}</strong>. I have loaded this thread's conversational history. How can I help you?</div>
-                </div>
-            </div>
-        `;
+        loadThreadHistory(currentThreadId);
     });
 
     resetDbBtn.addEventListener('click', resetSystem);
@@ -68,6 +60,39 @@ document.addEventListener('DOMContentLoaded', () => {
     // Toggle Flow Visualizer
     visualizerHeader.addEventListener('click', toggleVisualizer);
 });
+
+// Load real conversation history from LangGraph memory for the active session
+async function loadThreadHistory(threadId) {
+    const defaultWelcome = `
+        <div class="message bot-message">
+            <div class="msg-avatar"><i class="fa-solid fa-robot"></i></div>
+            <div class="msg-content-wrapper">
+                <div class="msg-sender">AAS Restaurant</div>
+                <div class="msg-text">Welcome! Active session: <strong>${escapeHtml(threadId)}</strong>. I can show our live menu, take your food order, modify it, or check your order status. Check out our menu on the right!</div>
+            </div>
+        </div>
+    `;
+    try {
+        const response = await fetch(`/history/${encodeURIComponent(threadId)}`);
+        if (!response.ok) {
+            chatArea.innerHTML = defaultWelcome;
+            return;
+        }
+        const data = await response.json();
+        const messages = data.messages || [];
+        chatArea.innerHTML = defaultWelcome;
+        messages.forEach(m => {
+            if (m.sender === 'user') {
+                appendMessage('user', m.text);
+            } else {
+                appendMessage('bot', formatBotMarkdown(m.text));
+            }
+        });
+    } catch (err) {
+        console.error("Error loading history:", err);
+        chatArea.innerHTML = defaultWelcome;
+    }
+}
 
 // Toggle LangGraph Visualizer
 function toggleVisualizer() {
@@ -144,6 +169,7 @@ function formatBotMarkdown(text) {
 async function refreshMenu() {
     try {
         const response = await fetch('/menu');
+        if (!response.ok) return;
         const data = await response.json();
         const menu = data.menu;
 
@@ -165,7 +191,7 @@ async function refreshMenu() {
 
             const tr = document.createElement('tr');
             tr.innerHTML = `
-                <td><strong>${item.name}</strong></td>
+                <td><strong>${escapeHtml(item.name)}</strong></td>
                 <td>${formatPrice(item.price)}</td>
                 <td>${stockBadge}</td>
                 <td><span style="color: ${item.available_qty > 0 ? 'var(--success)' : 'var(--danger)'}; font-weight: 600;">
@@ -183,6 +209,7 @@ async function refreshMenu() {
 async function refreshOrders() {
     try {
         const response = await fetch('/orders');
+        if (!response.ok) return;
         const data = await response.json();
         const orders = data.orders;
 
@@ -217,16 +244,17 @@ async function refreshOrders() {
                 }
 
                 let noteHtml = order.manager_note ? `<div class="order-note"><i class="fa-solid fa-quote-left"></i> Note: ${escapeHtml(order.manager_note)}</div>` : '';
+                const totalHtml = typeof order.total_price === 'number' ? `<span class="order-total">${formatPrice(order.total_price)}</span>` : '';
 
                 card.innerHTML = `
                     <div class="order-tracker-row">
-                        <span class="order-number">Order #${order.order_id}</span>
+                        <span class="order-number">Order #${order.order_id} ${totalHtml}</span>
                         ${statusBadge}
                     </div>
                     <div class="order-items-desc">${itemsStr}</div>
                     <div class="order-tracker-row" style="margin-top: 5px;">
                         <span class="order-time"><i class="fa-solid fa-clock"></i> ${new Date(order.created_at).toLocaleString()}</span>
-                        <span class="order-time" style="font-weight: 500; color: #a855f7;">Session: ${order.customer_thread_id}</span>
+                        <span class="order-time" style="font-weight: 500; color: #a855f7;">Session: ${escapeHtml(order.customer_thread_id)}</span>
                     </div>
                     ${noteHtml}
                     ${actionBtns ? `<div class="hitl-actions" style="margin-top: 8px;">${actionBtns}</div>` : ''}
@@ -267,12 +295,13 @@ async function refreshOrders() {
                     </li>
                 `).join('');
 
+                const pendingTotal = typeof order.total_price === 'number' ? `<span class="order-total">${formatPrice(order.total_price)}</span>` : '';
                 card.innerHTML = `
                     <div class="hitl-card-header">
-                        <span class="order-title">Approval Request: Order #${order.order_id}</span>
+                        <span class="order-title">Approval Request: Order #${order.order_id} ${pendingTotal}</span>
                         <span class="badge badge-pending">Pending Approval</span>
                     </div>
-                    <p style="font-size: 0.85rem; color: var(--text-muted); margin-bottom: 8px;">Session Context: <strong>${order.customer_thread_id}</strong></p>
+                    <p style="font-size: 0.85rem; color: var(--text-muted); margin-bottom: 8px;">Session Context: <strong>${escapeHtml(order.customer_thread_id)}</strong></p>
                     <ul class="hitl-items-list" style="list-style: none; padding-left: 0; margin-bottom: 10px;">
                         ${listItems}
                     </ul>
@@ -309,9 +338,15 @@ function getStatusBadge(status) {
 }
 
 // Send Customer Message
+let isSending = false;
 async function sendMessage() {
+    if (isSending) return;
     const text = userInput.value.trim();
     if (!text) return;
+
+    isSending = true;
+    sendBtn.disabled = true;
+    userInput.disabled = true;
 
     // Add user bubble
     appendMessage('user', text);
@@ -356,6 +391,11 @@ async function sendMessage() {
         removeTypingIndicator(typingId);
         appendMessage('bot', "❌ Error: Failed to communicate with the restaurant backend.");
         console.error(err);
+    } finally {
+        isSending = false;
+        sendBtn.disabled = false;
+        userInput.disabled = false;
+        userInput.focus();
     }
 }
 
