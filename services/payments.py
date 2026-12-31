@@ -594,7 +594,10 @@ def _successful_refunded_total(conn, order_id: int) -> float:
 
 
 def _captured_paid_total(conn, order_id: int) -> tuple[float, Optional[int]]:
-    rows = conn.execute("SELECT payment_id, amount FROM payments WHERE order_id = ? AND status = 'PAID' ORDER BY payment_id DESC", (order_id,)).fetchall()
+    rows = conn.execute(
+        "SELECT payment_id, amount FROM payments WHERE order_id = ? AND status IN ('PAID', 'PARTIALLY_REFUNDED') ORDER BY payment_id DESC",
+        (order_id,),
+    ).fetchall()
     total = round(sum(float(r["amount"]) for r in rows), 2)
     return total, (rows[0]["payment_id"] if rows else None)
 
@@ -682,16 +685,38 @@ def request_refund_service(
         conn.close()
 
 
+def _manager_daily_refund_total(conn, manager_username: str) -> float:
+    today_prefix = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    row = conn.execute(
+        "SELECT COALESCE(SUM(amount), 0) FROM refunds WHERE LOWER(approved_by) = LOWER(?) AND status = 'REFUNDED' AND updated_at LIKE ?",
+        (manager_username, f"{today_prefix}%"),
+    ).fetchone()
+    return round(float(row[0] or 0.0), 2)
+
+
+def _customer_recent_refund_count(conn, thread_id: str, days: int = 7) -> int:
+    cutoff = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat()
+    row = conn.execute(
+        "SELECT COUNT(*) FROM refunds WHERE thread_id = ? AND status IN ('REFUNDED', 'REFUND_PENDING') AND created_at >= ?",
+        (thread_id, cutoff),
+    ).fetchone()
+    return int(row[0] or 0)
+
+
 def decide_refund_service(
     refund_id: int,
     decision: str,
     manager_username: str,
     remarks: str = "",
     simulate_outcome: str = "SUCCESS",
+    actor_role: str = "MANAGER",
 ) -> tuple[bool, str]:
     dec = (decision or "").strip().lower()
     if dec not in ("approve", "reject"):
         return False, "Decision must be 'approve' or 'reject'."
+
+    role_upper = (actor_role or "MANAGER").upper()
+    is_owner = role_upper == "ADMIN"
 
     conn = get_connection()
     try:
@@ -711,9 +736,37 @@ def decide_refund_service(
         if dec == "reject":
             conn.execute("UPDATE refunds SET status = 'REFUND_FAILED', approved_by = ?, failure_reason = ?, updated_at = ? WHERE refund_id = ?", (manager_username, remarks or "Rejected by manager", now, refund_id))
             conn.execute("UPDATE manager_approvals SET status = 'REJECTED', decided_by = ?, remarks = ?, decided_at = ? WHERE entity_type = 'refund' AND entity_id = ? AND status = 'PENDING'", (manager_username, remarks or "Rejected", now, refund_id))
-            log_audit(manager_username, "REFUND_REJECTED", "refund", refund_id, {"remarks": remarks}, "MANAGER", conn=conn)
+            log_audit(manager_username, "REFUND_REJECTED", "refund", refund_id, {"remarks": remarks}, role_upper, conn=conn)
             conn.commit()
             return True, f"Refund #{refund_id} rejected."
+
+        # ---- ANTI-THEFT & MAKER-CHECKER CONTROLS ----
+        # 1. Self-approval block: a manager CANNOT approve a refund they themselves requested
+        if not is_owner and str(ref["requested_by"] or "").lower() == str(manager_username or "").lower():
+            conn.rollback()
+            log_audit(manager_username, "SELF_APPROVAL_BLOCKED", "refund", refund_id, {"amount": ref["amount"]}, role_upper)
+            return False, "Maker-checker policy: you cannot approve a refund you requested yourself. Ask the ADMIN (owner) to review it."
+
+        # 2. High-value refund requires ADMIN (owner) approval
+        owner_thresh = float(get_setting("owner_approval_refund_threshold", 500.0))
+        if not is_owner and float(ref["amount"]) >= owner_thresh:
+            conn.rollback()
+            return False, f"Owner approval required: refunds >= ₹{owner_thresh:g} can only be approved by ADMIN."
+
+        # 3. Manager daily refund cap (prevents draining cash drawer in one shift)
+        daily_cap = float(get_setting("max_manager_daily_refund_total", 1000.0))
+        already_approved_today = _manager_daily_refund_total(conn, manager_username)
+        if not is_owner and (already_approved_today + float(ref["amount"])) > daily_cap:
+            conn.rollback()
+            log_audit(manager_username, "REFUND_CAP_BLOCKED", "refund", refund_id, {"already_today": already_approved_today, "requested": ref["amount"], "cap": daily_cap}, role_upper)
+            return False, f"Daily manager refund cap reached (₹{already_approved_today:g} / ₹{daily_cap:g}). Escalate to ADMIN (owner)."
+
+        # 4. Serial refunder check (escalates suspicious repeat refunders to owner)
+        serial_limit = int(get_setting("serial_refunder_7d_limit", 2))
+        recent_refs = _customer_recent_refund_count(conn, ref["thread_id"], days=7)
+        if not is_owner and recent_refs > serial_limit and not ref["complaint_id"]:
+            conn.rollback()
+            return False, f"Serial refund alert ({recent_refs} refunds in 7 days for this customer). Only ADMIN (owner) can approve."
 
         captured, _ = _captured_paid_total(conn, ref["order_id"])
         already_refunded = _successful_refunded_total(conn, ref["order_id"])
@@ -796,6 +849,19 @@ def reconcile_payment_service(
             return False, f"Only pending/cash-due payments can be reconciled (current: {pay['status']})."
         now = utc_now_iso()
         new_utr = (utr_ref or pay["utr_ref"] or "").strip().upper()
+        # Require a valid 12-digit numeric UTR when verifying a direct UPI payment as PAID (prevents blind/fake verification)
+        if target == "PAID" and pay["provider"] == "UPI_DIRECT":
+            if not re.fullmatch(r"\d{12}", new_utr):
+                conn.rollback()
+                return False, "A valid 12-digit numeric UTR is required to verify a UPI_DIRECT payment as PAID."
+            dup_utr = conn.execute(
+                "SELECT payment_id, order_id FROM payments WHERE utr_ref = ? AND payment_id != ? AND status = 'PAID'",
+                (new_utr, payment_id),
+            ).fetchone()
+            if dup_utr:
+                conn.rollback()
+                return False, f"Duplicate UTR '{new_utr}' already used on verified Order #{dup_utr['order_id']}!"
+
         conn.execute(
             "UPDATE payments SET status = ?, utr_ref = ?, verified_by = ?, verified_at = ?, updated_at = ? WHERE payment_id = ?",
             (target, new_utr, manager_username, now, now, payment_id),

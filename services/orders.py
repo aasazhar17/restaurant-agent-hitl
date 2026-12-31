@@ -758,9 +758,10 @@ def report_order_delay_service(order_id: int, delay_minutes: int, reason: str, a
 
 
 def apply_manual_discount_service(order_id: int, discount_amount: float, reason: str, actor: str, actor_role: str) -> tuple[bool, str]:
-    """Authorized manager-only manual discount respecting max_manager_discount_percent."""
+    """Authorized manager/admin discount respecting per-order % AND daily manager ₹ cap."""
     if discount_amount < 0:
         return False, "Discount cannot be negative."
+    role_upper = (actor_role or "MANAGER").upper()
     conn = get_connection()
     try:
         conn.execute("BEGIN IMMEDIATE")
@@ -774,6 +775,23 @@ def apply_manual_discount_service(order_id: int, discount_amount: float, reason:
         if discount_amount > max_allowed:
             conn.rollback()
             return False, f"Discount ₹{discount_amount:g} exceeds manager limit of {max_pct:g}% (max ₹{max_allowed:g})."
+
+        # Daily manager discount cap (prevents giving free food all day!)
+        if role_upper != "ADMIN":
+            from datetime import datetime, timezone
+            today_prefix = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+            used_today = float(
+                conn.execute(
+                    "SELECT COALESCE(SUM(discount_amount), 0) FROM orders WHERE updated_at LIKE ?",
+                    (f"{today_prefix}%",),
+                ).fetchone()[0]
+            )
+            daily_cap = float(get_setting("max_manager_daily_discount_total", 500.0))
+            if used_today + discount_amount > daily_cap:
+                conn.rollback()
+                log_audit(actor, "DISCOUNT_CAP_BLOCKED", "order", order_id, {"used_today": used_today, "requested": discount_amount, "cap": daily_cap}, role_upper)
+                return False, f"Daily manager discount cap exceeded (₹{used_today:g} / ₹{daily_cap:g}). Ask ADMIN (owner)."
+
         tax_rate = float(get_setting("tax_rate_percent", 5.0))
         taxable = max(0.0, subtotal - discount_amount)
         new_tax = round(taxable * tax_rate / 100.0, 2)

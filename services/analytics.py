@@ -81,13 +81,79 @@ def get_dashboard_analytics() -> dict:
         open_incidents = int(conn.execute("SELECT COUNT(*) FROM food_safety_incidents WHERE status = 'OPEN'").fetchone()[0])
         pending_approvals = int(conn.execute("SELECT COUNT(*) FROM manager_approvals WHERE status = 'PENDING'").fetchone()[0])
 
-        # Suspicious activity alerts
+        # Cash drawer & SBI UPI reconciliation (owner anti-skimming control!)
+        cash_collected_today = float(
+            conn.execute(
+                "SELECT COALESCE(SUM(amount), 0) FROM payments WHERE provider = 'CASH_COUNTER' AND status IN ('PAID', 'PARTIALLY_REFUNDED', 'REFUNDED') AND verified_at LIKE ?",
+                (f"{today_prefix}%",),
+            ).fetchone()[0]
+        )
+        cash_refunded_today = float(
+            conn.execute(
+                """
+                SELECT COALESCE(SUM(r.amount), 0)
+                FROM refunds r
+                JOIN payments p ON p.payment_id = r.payment_id
+                WHERE p.provider = 'CASH_COUNTER' AND r.status = 'REFUNDED' AND r.updated_at LIKE ?
+                """,
+                (f"{today_prefix}%",),
+            ).fetchone()[0]
+        )
+        expected_cash_drawer = round(max(0.0, cash_collected_today - cash_refunded_today), 2)
+
+        upi_verified_today = float(
+            conn.execute(
+                "SELECT COALESCE(SUM(amount), 0) FROM payments WHERE provider IN ('UPI_DIRECT', 'RAZORPAY') AND status IN ('PAID', 'PARTIALLY_REFUNDED', 'REFUNDED') AND verified_at LIKE ?",
+                (f"{today_prefix}%",),
+            ).fetchone()[0]
+        )
+
+        # Staff cash accountability breakdown
+        cash_by_staff = [
+            dict(r)
+            for r in conn.execute(
+                """
+                SELECT verified_by AS staff, COUNT(*) AS tx_count, ROUND(SUM(amount), 2) AS cash_total
+                FROM payments
+                WHERE provider = 'CASH_COUNTER' AND status IN ('PAID', 'PARTIALLY_REFUNDED', 'REFUNDED') AND verified_at LIKE ?
+                GROUP BY verified_by
+                ORDER BY cash_total DESC
+                """,
+                (f"{today_prefix}%",),
+            ).fetchall()
+        ]
+
+        # Suspicious activity & anti-theft alerts
         alerts = []
+        unpaid_released = conn.execute(
+            """
+            SELECT order_id, status, final_total, payment_status
+            FROM orders
+            WHERE status IN ('SERVED', 'DELIVERED', 'COMPLETED')
+              AND payment_status IN ('UNPAID', 'PAYMENT_PENDING', 'CASH_DUE_AT_COUNTER', 'PAYMENT_FAILED', 'PAYMENT_EXPIRED')
+            """
+        ).fetchall()
+        for ur in unpaid_released:
+            alerts.append({"severity": "CRITICAL", "message": f"UNPAID FOOD RELEASED: Order #{ur['order_id']} is {ur['status']} but payment is {ur['payment_status']} (₹{float(ur['final_total']):g})!"})
+
         dup_refunds = conn.execute(
-            "SELECT order_id, COUNT(*) AS cnt FROM refunds GROUP BY order_id HAVING cnt >= 2"
+            "SELECT thread_id, COUNT(*) AS cnt FROM refunds GROUP BY thread_id HAVING cnt >= 2"
         ).fetchall()
         for dr in dup_refunds:
-            alerts.append({"severity": "HIGH", "message": f"Multiple refund requests ({dr['cnt']}) on Order #{dr['order_id']}"})
+            alerts.append({"severity": "HIGH", "message": f"Serial refunder alert: {dr['thread_id']} has {dr['cnt']} refund requests."})
+
+        waste_today = int(conn.execute("SELECT COALESCE(SUM(ABS(change_qty)), 0) FROM inventory_transactions WHERE tx_type = 'WASTE' AND created_at LIKE ?", (f"{today_prefix}%",)).fetchone()[0])
+        if waste_today >= 5:
+            alerts.append({"severity": "HIGH", "message": f"High food waste today ({waste_today} units) — inspect kitchen!"})
+
+        failed_logins = int(conn.execute("SELECT COUNT(*) FROM audit_logs WHERE action = 'LOGIN_FAILED' AND created_at LIKE ?", (f"{today_prefix}%",)).fetchone()[0])
+        if failed_logins >= 3:
+            alerts.append({"severity": "MEDIUM", "message": f"{failed_logins} failed staff login attempts today."})
+
+        self_block_cnt = int(conn.execute("SELECT COUNT(*) FROM audit_logs WHERE action IN ('SELF_APPROVAL_BLOCKED', 'REFUND_CAP_BLOCKED')").fetchone()[0])
+        if self_block_cnt > 0:
+            alerts.append({"severity": "HIGH", "message": f"{self_block_cnt} blocked manager self-approval/cap violation attempt(s)."})
+
         if open_incidents > 0:
             alerts.append({"severity": "CRITICAL", "message": f"{open_incidents} open food safety incident(s) require immediate manager review"})
         if cancelled_orders >= 3:
@@ -96,6 +162,14 @@ def get_dashboard_analytics() -> dict:
         return {
             "today_revenue": today_revenue,
             "net_revenue": net_revenue,
+            "expected_cash_drawer": expected_cash_drawer,
+            "cash_collected_today": round(cash_collected_today, 2),
+            "cash_refunded_today": round(cash_refunded_today, 2),
+            "upi_verified_today": round(upi_verified_today, 2),
+            "cash_by_staff": cash_by_staff,
+            "unpaid_food_released_count": len(unpaid_released),
+            "waste_today_units": waste_today,
+            "failed_logins_today": failed_logins,
             "gross_sales": round(gross_sales_excl_tax, 2),
             "tax_collected": round(tax_collected, 2),
             "refund_amount": round(refunded_all, 2),
@@ -163,11 +237,14 @@ def get_manager_approvals_db(status: str = "ALL") -> list[dict]:
         conn.close()
 
 
-def decide_generic_approval_service(approval_id: int, decision: str, manager_username: str, remarks: str = "") -> tuple[bool, str]:
-    """Process any manager_approvals entry (STOCK_ADJUSTMENT, POST_PREP_CANCEL, ORDER_APPROVAL, etc.)."""
+def decide_generic_approval_service(approval_id: int, decision: str, manager_username: str, remarks: str = "", actor_role: str = "MANAGER") -> tuple[bool, str]:
+    """Process any manager_approvals entry with maker-checker enforcement."""
     dec = (decision or "").strip().lower()
     if dec not in ("approve", "reject"):
         return False, "Decision must be 'approve' or 'reject'."
+
+    role_upper = (actor_role or "MANAGER").upper()
+    is_owner = role_upper == "ADMIN"
 
     conn = get_connection()
     try:
@@ -178,9 +255,15 @@ def decide_generic_approval_service(approval_id: int, decision: str, manager_use
             return False, f"Approval #{approval_id} already decided ({row['status']}). Duplicate blocked."
         atype = row["action_type"]
         entity_id = row["entity_id"]
+        requested_by = row["requested_by"]
         payload = json.loads(row["payload_json"] or "{}")
     finally:
         conn.close()
+
+    # Maker-checker: staff/manager cannot approve their own stock adjustment or refund!
+    if dec == "approve" and not is_owner and atype in ("STOCK_ADJUSTMENT", "REFUND_APPROVAL") and str(requested_by or "").lower() == str(manager_username or "").lower():
+        log_audit(manager_username, "SELF_APPROVAL_BLOCKED", "manager_approvals", approval_id, {"action_type": atype}, role_upper)
+        return False, "Maker-checker policy: you cannot approve your own request. Ask the ADMIN (owner) to approve."
 
     if atype == "ORDER_APPROVAL":
         if dec == "approve":
@@ -225,7 +308,7 @@ def decide_generic_approval_service(approval_id: int, decision: str, manager_use
 
     if atype == "REFUND_APPROVAL":
         from services.payments import decide_refund_service
-        return decide_refund_service(entity_id, dec, manager_username, remarks=remarks)
+        return decide_refund_service(entity_id, dec, manager_username, remarks=remarks, actor_role=role_upper)
 
     if atype == "COMPLAINT_RESOLUTION":
         from services.complaints import resolve_complaint_service

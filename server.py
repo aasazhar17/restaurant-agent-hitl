@@ -686,7 +686,7 @@ async def decide_approval(approval_id: int, body: GenericApprovalDecisionRequest
     conn = get_connection()
     arow = conn.execute("SELECT action_type, entity_id, thread_id FROM manager_approvals WHERE approval_id = ?", (approval_id,)).fetchone()
     conn.close()
-    ok, msg = decide_generic_approval_service(approval_id, body.decision, user["username"], remarks=body.remarks or "")
+    ok, msg = decide_generic_approval_service(approval_id, body.decision, user["username"], remarks=body.remarks or "", actor_role=user["role"])
     if not ok:
         raise HTTPException(status_code=400, detail=msg)
     if arow and arow["thread_id"]:
@@ -980,7 +980,7 @@ async def decide_refund_api(refund_id: int, body: RefundDecisionRequest, user: d
     conn = get_connection()
     rrow = conn.execute("SELECT order_id, thread_id, amount FROM refunds WHERE refund_id = ?", (refund_id,)).fetchone()
     conn.close()
-    ok, msg = decide_refund_service(refund_id, body.decision, user["username"], remarks=body.remarks or "", simulate_outcome=body.simulate_outcome)
+    ok, msg = decide_refund_service(refund_id, body.decision, user["username"], remarks=body.remarks or "", simulate_outcome=body.simulate_outcome, actor_role=user["role"])
     if not ok:
         raise HTTPException(status_code=400, detail=msg)
     if rrow:

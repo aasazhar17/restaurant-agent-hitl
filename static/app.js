@@ -727,6 +727,10 @@ async function loadAnalytics() {
         ? `<div class="op-callout" style="margin-bottom:16px;"><i class="fa-solid fa-circle-info"></i> <strong>Why is Verified Revenue ₹0?</strong> You have <strong>${money(data.outstanding_payment_amount)}</strong> in unpaid/pending orders. Go to <strong>Payments &amp; UPI</strong> and click <strong>Verify &amp; Paid</strong> (or <strong>Cash Collected</strong>) after confirming real receipt — revenue updates immediately!</div>`
         : '';
 
+    const cashByStaffHtml = (data.cash_by_staff || []).length
+        ? data.cash_by_staff.map(s => `<div class="seller-row"><div class="seller-row-top"><span><strong>${escapeHtml(s.staff || 'staff')}</strong> (${s.tx_count} cash orders)</span><span><strong>${money(s.cash_total)}</strong></span></div></div>`).join('')
+        : emptyBox('fa-cash-register', 'No cash collected today.');
+
     el.innerHTML = `
         ${unpaidHint}
         <div class="kpi-grid">
@@ -737,9 +741,25 @@ async function loadAnalytics() {
                 </div>
             `).join('')}
         </div>
+        <div class="card" style="margin-bottom:18px;">
+            <div class="card-header">
+                <h3><i class="fa-solid fa-shield-halved"></i> Anti-Theft &amp; Cash Drawer Reconciliation (Today)</h3>
+                <span class="badge badge-ok">Maker-Checker Active</span>
+            </div>
+            <div class="card-body">
+                <div class="kpi-grid" style="margin-bottom:12px;">
+                    <div class="kpi-card"><div><div class="kpi-label">Expected Cash in Drawer</div><div class="kpi-val">${money(data.expected_cash_drawer)}</div><span class="muted-xs">Collected ${money(data.cash_collected_today)} − Cash Refunds ${money(data.cash_refunded_today)}</span></div><div class="kpi-icon green"><i class="fa-solid fa-cash-register"></i></div></div>
+                    <div class="kpi-card"><div><div class="kpi-label">Verified UPI (Bank)</div><div class="kpi-val">${money(data.upi_verified_today)}</div><span class="muted-xs">12-digit UTR verified</span></div><div class="kpi-icon sky"><i class="fa-solid fa-qrcode"></i></div></div>
+                    <div class="kpi-card"><div><div class="kpi-label">Unpaid Food Released</div><div class="kpi-val">${data.unpaid_food_released_count || 0}</div><span class="muted-xs">Served/Delivered without payment</span></div><div class="kpi-icon ${(data.unpaid_food_released_count || 0) > 0 ? 'red' : 'green'}"><i class="fa-solid fa-eye"></i></div></div>
+                    <div class="kpi-card"><div><div class="kpi-label">Daily Waste / Failed Logins</div><div class="kpi-val">${data.waste_today_units || 0} / ${data.failed_logins_today || 0}</div><span class="muted-xs">Escalate excessive write-offs</span></div><div class="kpi-icon amber"><i class="fa-solid fa-user-secret"></i></div></div>
+                </div>
+                <div class="muted-xs" style="margin-bottom:6px;font-weight:600;">CASH COLLECTED BY STAFF TODAY:</div>
+                ${cashByStaffHtml}
+            </div>
+        </div>
         <div class="two-col-grid">
             <div class="card"><div class="card-header"><h3><i class="fa-solid fa-trophy"></i> Best-Selling Items</h3></div><div class="card-body">${sellersHtml}</div></div>
-            <div class="card"><div class="card-header"><h3><i class="fa-solid fa-bell"></i> Risk &amp; Safety Alerts</h3></div><div class="card-body">${alertsHtml}</div></div>
+            <div class="card"><div class="card-header"><h3><i class="fa-solid fa-bell"></i> Risk &amp; Theft Alerts</h3></div><div class="card-body">${alertsHtml}</div></div>
         </div>
     `;
 }
@@ -1016,7 +1036,7 @@ async function loadPayments() {
                 <td><strong>${money(p.amount)}</strong></td>
                 <td>${p.utr_ref ? `<code>${escapeHtml(p.utr_ref)}</code>` : '—'}${p.verified_by ? `<span class="muted-xs">by ${escapeHtml(p.verified_by)}</span>` : ''}</td>
                 <td>${statusBadge(p.status)}</td>
-                <td>${pending ? `<div style="display:flex;gap:5px;"><button class="btn btn-success btn-sm" onclick="reconcilePay(${p.payment_id}, 'PAID', '${escapeHtml(p.utr_ref || '')}')">${btnLabel}</button><button class="btn btn-danger btn-sm" onclick="reconcilePay(${p.payment_id}, 'PAYMENT_FAILED', '')">Fail</button></div>` : '—'}</td>
+                <td>${pending ? `<div style="display:flex;gap:5px;"><button class="btn btn-success btn-sm" onclick="reconcilePay(${p.payment_id}, 'PAID', '${escapeHtml(p.utr_ref || '')}', '${escapeHtml(p.provider)}')">${btnLabel}</button><button class="btn btn-danger btn-sm" onclick="reconcilePay(${p.payment_id}, 'PAYMENT_FAILED', '', '${escapeHtml(p.provider)}')">Fail</button></div>` : '—'}</td>
             </tr>
         `;
     }).join('') || `<tr><td colspan="7">${emptyBox('fa-indian-rupee-sign', 'No payment transactions yet.')}</td></tr>`;
@@ -1029,11 +1049,17 @@ async function decideRefund(id, decision) {
     loadAnalytics();
 }
 
-async function reconcilePay(id, finalStatus, existingUtr = '') {
+async function reconcilePay(id, finalStatus, existingUtr = '', provider = '') {
+    let utr = existingUtr;
     if (finalStatus === 'PAID') {
+        if (provider === 'UPI_DIRECT' && !/^\d{12}$/.test(utr || '')) {
+            const entered = prompt('Enter the verified 12-digit numeric UTR from your SBI / PhonePe / GPay app:');
+            if (!entered) return;
+            utr = entered.trim();
+        }
         if (!confirm(`Confirm ONLY if you actually received this money in your SBI bank/UPI app or cash counter!\n\nMark Payment #${id} as PAID?`)) return;
     }
-    const { ok, data } = await apiFetch(`/payments/${id}/reconcile`, { method: 'POST', body: JSON.stringify({ final_status: finalStatus, utr_ref: existingUtr || null }) });
+    const { ok, data } = await apiFetch(`/payments/${id}/reconcile`, { method: 'POST', body: JSON.stringify({ final_status: finalStatus, utr_ref: utr || null }) });
     showToast(data.message || data.detail, !ok);
     loadPayments();
     loadAnalytics();

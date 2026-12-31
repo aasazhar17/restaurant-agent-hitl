@@ -171,9 +171,13 @@ def release_reservations_for_order(conn: sqlite3.Connection, order_id: int, reas
 
 
 def record_waste_service(item_id: int, qty: int, reason: str, actor: str, actor_role: str, deduct_from_stock: bool = True) -> tuple[bool, str]:
-    """Track spoiled, contaminated, or damaged food waste."""
+    """Track spoiled, contaminated, or damaged food waste. Large/excessive waste requires MANAGER/ADMIN approval (prevents food theft)."""
     if isinstance(qty, bool) or not isinstance(qty, int) or qty <= 0:
         return False, "Waste quantity must be a positive integer."
+    role_upper = (actor_role or "").upper()
+    max_per_entry = int(get_setting("max_staff_waste_qty_per_entry", 2))
+    max_daily = int(get_setting("max_daily_waste_units", 5))
+
     conn = get_connection()
     try:
         conn.execute("BEGIN IMMEDIATE")
@@ -181,6 +185,38 @@ def record_waste_service(item_id: int, qty: int, reason: str, actor: str, actor_
         if not row:
             conn.rollback()
             return False, "Menu item not found."
+
+        today_prefix = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+        daily_wasted = int(
+            conn.execute(
+                "SELECT COALESCE(SUM(ABS(change_qty)), 0) FROM inventory_transactions WHERE tx_type = 'WASTE' AND created_at LIKE ?",
+                (f"{today_prefix}%",),
+            ).fetchone()[0]
+        )
+
+        # Staff/Kitchen cannot write off large waste unilaterally — prevents eating/stealing food and blaming waste!
+        if role_upper not in ("ADMIN", "MANAGER") and (qty > max_per_entry or (daily_wasted + qty) > max_daily):
+            now = utc_now_iso()
+            payload = {"item_id": item_id, "item_name": row["name"], "delta_qty": -qty, "reason": f"WASTE ESCALATION: {reason}"}
+            cur = conn.execute(
+                """
+                INSERT INTO manager_approvals
+                (action_type, entity_type, entity_id, risk_level, ai_recommendation, reason, payload_json, status, requested_by, created_at)
+                VALUES ('STOCK_ADJUSTMENT', 'menu', ?, 'HIGH', ?, ?, ?, 'PENDING', ?, ?)
+                """,
+                (
+                    item_id,
+                    f"Verify physical waste of {qty}x {row['name']} before approving (daily waste so far: {daily_wasted}/{max_daily}).",
+                    f"Excessive waste write-off ({qty}x {row['name']}): {reason}",
+                    json.dumps(payload),
+                    actor,
+                    now,
+                ),
+            )
+            log_audit(actor, "WASTE_ESCALATED_FOR_APPROVAL", "menu", item_id, {"qty": qty, "reason": reason, "approval_id": cur.lastrowid}, role_upper, conn=conn)
+            conn.commit()
+            return False, f"Waste write-off of {qty}x {row['name']} exceeds staff limit ({max_per_entry}/entry, {max_daily}/day). Escalated to manager approval (#{cur.lastrowid})."
+
         new_bal = row["available_qty"]
         if deduct_from_stock:
             cur = conn.execute(
@@ -194,7 +230,7 @@ def record_waste_service(item_id: int, qty: int, reason: str, actor: str, actor_
         record_inventory_tx(
             conn, item_id, row["name"], -qty if deduct_from_stock else 0, new_bal, "WASTE", reason=reason, actor=actor
         )
-        log_audit(actor, "WASTE_RECORDED", "menu", item_id, {"item_name": row["name"], "qty": qty, "reason": reason, "deducted": deduct_from_stock}, actor_role, conn=conn)
+        log_audit(actor, "WASTE_RECORDED", "menu", item_id, {"item_name": row["name"], "qty": qty, "reason": reason, "deducted": deduct_from_stock}, role_upper, conn=conn)
         conn.commit()
         return True, f"Recorded waste of {qty} x {row['name']} ({reason})."
     except Exception as e:
