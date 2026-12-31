@@ -28,6 +28,7 @@ from services.orders import (
 from services.payments import (
     create_cash_at_counter_payment_service,
     create_upi_direct_payment_service,
+    get_payments_for_order,
     initiate_payment_service,
     request_refund_service,
 )
@@ -241,11 +242,50 @@ def create_order(
         return f"Error creating order: {e}"
 
 
+def _status_meaning(status: str) -> str:
+    return {
+        "PENDING_APPROVAL": "NOT approved yet; waiting for manager review",
+        "APPROVED": "Approved by manager, NOT cooked or ready yet — waiting for kitchen to start",
+        "CONFIRMED": "Confirmed, NOT cooked or ready yet — waiting for kitchen",
+        "ACCEPTED": "Accepted by kitchen, NOT ready yet",
+        "PREPARING": "Currently cooking in kitchen, NOT ready yet",
+        "READY": "READY for pickup/serving now",
+        "SERVED": "Served to customer",
+        "DELIVERED": "Delivered to customer",
+        "COMPLETED": "Completed",
+        "CANCEL_REQUESTED": "Cancellation requested; waiting for manager approval",
+        "CANCELLED": "Cancelled",
+        "REJECTED": "Rejected by manager",
+    }.get(str(status or "").upper(), str(status or ""))
+
+
+def _payment_and_refund_summary(order_id: int) -> str:
+    from db import get_connection
+    pays = get_payments_for_order(order_id)
+    conn = get_connection()
+    try:
+        refs = [dict(r) for r in conn.execute("SELECT * FROM refunds WHERE order_id = ? ORDER BY refund_id DESC", (order_id,)).fetchall()]
+    finally:
+        conn.close()
+
+    parts = []
+    if pays:
+        p = pays[0]
+        parts.append(f"Payment Method/Provider={p.get('provider')} (Ref={p.get('transaction_ref')}, Status={p.get('status')}, UTR={p.get('utr_ref') or 'None'})")
+    if refs:
+        ref_strs = [
+            f"Refund #{r['refund_id']} ₹{float(r['amount']):g} [{r['status']}] Ref={r.get('transaction_ref') or 'PENDING'} Mode={'SANDBOX (not real money)' if r.get('is_sandbox') else (pays[0].get('provider') if pays else 'MANUAL')}"
+            for r in refs
+        ]
+        parts.append("Refunds: " + "; ".join(ref_strs))
+    return " | ".join(parts)
+
+
 @tool
 def get_my_orders(config: RunnableConfig = None) -> str:
     """
     Fetch all orders belonging to the current customer session (newest first),
-    including order IDs, statuses, items, exact INR totals, payment status, and manager notes.
+    including exact order meanings, payment method/refs, and refund ledger details.
     """
     thread_id = _get_thread_id(config) or "default_thread"
     orders = get_orders_by_thread_db(thread_id)
@@ -256,10 +296,11 @@ def get_my_orders(config: RunnableConfig = None) -> str:
         summary, subtotal = _format_order_total(order["items"])
         delay = f" | Estimated delay: {order['delay_minutes']} min ({order['delay_reason']})" if order.get("delay_minutes") else ""
         table_str = f" | Table: {order['table_number']}" if order.get("table_number") else ""
+        pay_ref_info = _payment_and_refund_summary(order["order_id"])
         lines.append(
-            f"- Order #{order['order_id']}: Status = {order['status']} | Type = {order.get('order_type', 'TAKEAWAY')}{table_str} | "
+            f"- Order #{order['order_id']}: Status = {order['status']} ({_status_meaning(order['status'])}) | Type = {order.get('order_type', 'TAKEAWAY')}{table_str} | "
             f"Items = {summary} | Subtotal = ₹{subtotal:g} | Tax = ₹{order.get('tax_amount', 0):g} | Final = ₹{order.get('final_total', subtotal):g} | "
-            f"Payment = {order.get('payment_status', 'UNPAID')}{delay} | Manager Note = '{order.get('manager_note', '') or 'None'}'"
+            f"PaymentStatus = {order.get('payment_status', 'UNPAID')}{(' | ' + pay_ref_info) if pay_ref_info else ''}{delay} | Manager Note = '{order.get('manager_note', '') or 'None'}'"
         )
     return "Your Orders:\n" + "\n".join(lines)
 
@@ -267,8 +308,8 @@ def get_my_orders(config: RunnableConfig = None) -> str:
 @tool
 def get_order_status(order_id: int, config: RunnableConfig = None) -> str:
     """
-    Fetch the live database status, payment status, kitchen progress, totals, and manager note
-    of an order belonging to the current customer session.
+    Fetch the live database status (with exact operational meaning), payment method/ref,
+    refund ledger details, kitchen progress, totals, and manager note.
     """
     order = get_order_by_id(order_id)
     if not order:
@@ -279,10 +320,12 @@ def get_order_status(order_id: int, config: RunnableConfig = None) -> str:
     summary, subtotal = _format_order_total(order["items"])
     delay = f" Estimated delay: {order['delay_minutes']} min ({order['delay_reason']})." if order.get("delay_minutes") else ""
     table_str = f" Table = {order['table_number']}." if order.get("table_number") else ""
+    pay_ref_info = _payment_and_refund_summary(order_id)
     return (
-        f"Order #{order_id}: Status = {order['status']}. Type = {order.get('order_type', 'TAKEAWAY')}.{table_str} "
+        f"Order #{order_id}: Status = {order['status']} ({_status_meaning(order['status'])}). Type = {order.get('order_type', 'TAKEAWAY')}.{table_str} "
         f"Items = {summary}. Total = ₹{subtotal:g}. Tax = ₹{order.get('tax_amount', 0):g}. "
-        f"Final = ₹{order.get('final_total', subtotal):g}. Payment = {order.get('payment_status', 'UNPAID')}.{delay} "
+        f"Final = ₹{order.get('final_total', subtotal):g}. PaymentStatus = {order.get('payment_status', 'UNPAID')}."
+        f"{(' ' + pay_ref_info + '.') if pay_ref_info else ''}{delay} "
         f"Manager Note = '{order.get('manager_note', '')}'."
     )
 

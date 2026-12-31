@@ -347,7 +347,8 @@ async def get_history(thread_id: str):
                         history.append({"sender": "user", "text": content})
                 elif isinstance(msg, AIMessage):
                     content = msg.content if isinstance(msg.content, str) else str(msg.content)
-                    if content.strip():
+                    # Hide internal raw resume bridge message from customer UI if next AI message explains it cleanly
+                    if content.strip() and not content.startswith("Manager decision processed:"):
                         history.append({"sender": "bot", "text": content})
         return {"thread_id": thread_id, "messages": history}
     except Exception as e:
@@ -682,9 +683,14 @@ async def list_approvals(status: str = "ALL", user: dict = Depends(require_roles
 
 @app.post("/approvals/{approval_id}/decide")
 async def decide_approval(approval_id: int, body: GenericApprovalDecisionRequest, user: dict = Depends(require_roles("MANAGER", "ADMIN"))):
+    conn = get_connection()
+    arow = conn.execute("SELECT action_type, entity_id, thread_id FROM manager_approvals WHERE approval_id = ?", (approval_id,)).fetchone()
+    conn.close()
     ok, msg = decide_generic_approval_service(approval_id, body.decision, user["username"], remarks=body.remarks or "")
     if not ok:
         raise HTTPException(status_code=400, detail=msg)
+    if arow and arow["thread_id"]:
+        _sync_graph_event(arow["thread_id"], f"Dashboard Update: {msg}", clear_pending=True)
     return {"message": msg}
 
 
@@ -971,9 +977,14 @@ async def request_refund_api(body: RefundRequest, req: Request):
 
 @app.post("/refunds/{refund_id}/decide")
 async def decide_refund_api(refund_id: int, body: RefundDecisionRequest, user: dict = Depends(require_roles("MANAGER", "ADMIN"))):
+    conn = get_connection()
+    rrow = conn.execute("SELECT order_id, thread_id, amount FROM refunds WHERE refund_id = ?", (refund_id,)).fetchone()
+    conn.close()
     ok, msg = decide_refund_service(refund_id, body.decision, user["username"], remarks=body.remarks or "", simulate_outcome=body.simulate_outcome)
     if not ok:
         raise HTTPException(status_code=400, detail=msg)
+    if rrow:
+        _sync_graph_event(rrow["thread_id"], f"Refund Update: {msg}")
     return {"message": msg}
 
 
