@@ -37,7 +37,17 @@ GROQ_MODEL="openai/gpt-oss-120b"
 GROQ_FALLBACK_MODEL="openai/gpt-oss-20b"
 
 # Payments & Business Rules
-SANDBOX_PAYMENTS="true"
+UPI_VPA="mohammadali8587@sbi"
+UPI_PAYEE_NAME="AZHAR ALI"
+UPI_PAYMENT_TTL_MINUTES="15"
+CASH_AT_COUNTER_ENABLED="true"
+
+# Optional: Enable Razorpay for automatic webhook-verified UPI/Card & real gateway refunds
+RAZORPAY_KEY_ID=""
+RAZORPAY_KEY_SECRET=""
+RAZORPAY_WEBHOOK_SECRET=""
+
+SANDBOX_PAYMENTS="true"  # Automatically disabled when APP_ENV="production"
 TAX_RATE_PERCENT="5.0"
 HIGH_VALUE_ORDER_THRESHOLD="1500.0"
 MAX_MANAGER_DISCOUNT_PERCENT="25.0"

@@ -87,6 +87,35 @@ class SandboxPaymentRequest(BaseModel):
 
 class ReconcilePaymentRequest(BaseModel):
     final_status: str  # PAID | PAYMENT_FAILED
+    utr_ref: Optional[str] = None
+
+
+class UpiDirectRequest(BaseModel):
+    order_id: int = Field(..., gt=0)
+    thread_id: Optional[str] = None
+    idempotency_key: Optional[str] = None
+
+
+class UpiUtrRequest(BaseModel):
+    payment_id: int = Field(..., gt=0)
+    utr_ref: str = Field(..., min_length=8, max_length=24)
+    thread_id: Optional[str] = None
+
+
+class CashPaymentRequest(BaseModel):
+    order_id: int = Field(..., gt=0)
+    thread_id: Optional[str] = None
+
+
+class RazorpayOrderRequest(BaseModel):
+    order_id: int = Field(..., gt=0)
+    thread_id: Optional[str] = None
+
+
+class RazorpayVerifyRequest(BaseModel):
+    razorpay_order_id: str = Field(..., min_length=4, max_length=100)
+    razorpay_payment_id: str = Field(..., min_length=4, max_length=100)
+    razorpay_signature: str = Field(..., min_length=10, max_length=200)
 
 
 class RefundRequest(BaseModel):

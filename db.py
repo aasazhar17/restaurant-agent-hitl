@@ -298,9 +298,41 @@ def init_db(db_path: Optional[str] = None) -> None:
                 is_sandbox INTEGER NOT NULL DEFAULT 1,
                 failure_reason TEXT DEFAULT '',
                 metadata_json TEXT DEFAULT '{}',
+                upi_uri TEXT DEFAULT '',
+                utr_ref TEXT DEFAULT '',
+                gateway_order_id TEXT DEFAULT '',
+                gateway_payment_id TEXT DEFAULT '',
+                expires_at TEXT DEFAULT '',
+                verified_by TEXT DEFAULT '',
+                verified_at TEXT DEFAULT '',
                 created_at TEXT NOT NULL,
                 updated_at TEXT NOT NULL,
                 FOREIGN KEY (order_id) REFERENCES orders(order_id)
+            )
+            """
+        )
+        for col, defn in [
+            ("upi_uri", "TEXT DEFAULT ''"),
+            ("utr_ref", "TEXT DEFAULT ''"),
+            ("gateway_order_id", "TEXT DEFAULT ''"),
+            ("gateway_payment_id", "TEXT DEFAULT ''"),
+            ("expires_at", "TEXT DEFAULT ''"),
+            ("verified_by", "TEXT DEFAULT ''"),
+            ("verified_at", "TEXT DEFAULT ''"),
+        ]:
+            _add_column_if_missing(conn, "payments", col, defn)
+
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS payment_webhooks (
+                webhook_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                provider TEXT NOT NULL,
+                event_id TEXT UNIQUE NOT NULL,
+                event_type TEXT NOT NULL,
+                payload_json TEXT NOT NULL,
+                signature_valid INTEGER NOT NULL DEFAULT 0,
+                processed_status TEXT NOT NULL DEFAULT 'RECEIVED',
+                created_at TEXT NOT NULL
             )
             """
         )
@@ -321,12 +353,19 @@ def init_db(db_path: Optional[str] = None) -> None:
                 requested_by TEXT NOT NULL DEFAULT 'customer',
                 approved_by TEXT,
                 failure_reason TEXT DEFAULT '',
+                gateway_refund_id TEXT DEFAULT '',
+                gateway_status TEXT DEFAULT '',
                 created_at TEXT NOT NULL,
                 updated_at TEXT NOT NULL,
                 FOREIGN KEY (order_id) REFERENCES orders(order_id)
             )
             """
         )
+        for col, defn in [
+            ("gateway_refund_id", "TEXT DEFAULT ''"),
+            ("gateway_status", "TEXT DEFAULT ''"),
+        ]:
+            _add_column_if_missing(conn, "refunds", col, defn)
 
         # ---- Complaints & Food Safety Incidents ----
         conn.execute(
@@ -604,9 +643,13 @@ def init_db(db_path: Optional[str] = None) -> None:
                     (uname, fname, role, hash_password(pwd), now, now),
                 )
 
-        # Record migration v2
+        # Record migrations v2 & v3
         conn.execute(
             "INSERT OR IGNORE INTO schema_migrations (version, name, applied_at) VALUES (2, 'enterprise_v2_schema', ?)",
+            (now,),
+        )
+        conn.execute(
+            "INSERT OR IGNORE INTO schema_migrations (version, name, applied_at) VALUES (3, 'upi_cash_razorpay_payments_v3', ?)",
             (now,),
         )
 
@@ -665,6 +708,7 @@ def reset_db_db(preserve_staff: bool = False) -> None:
             "food_safety_incidents",
             "complaints",
             "refunds",
+            "payment_webhooks",
             "payments",
             "reservations",
             "tables",

@@ -19,7 +19,35 @@ APP_ENV = os.getenv("APP_ENV", "development").lower()
 SANDBOX_PAYMENTS = os.getenv("SANDBOX_PAYMENTS", "true").lower() in ("1", "true", "yes")
 ENFORCE_STAFF_AUTH = os.getenv("ENFORCE_STAFF_AUTH", "true").lower() in ("1", "true", "yes")
 
-# Configurable Business Rules (stored as defaults and synced with system_settings table)
+# Direct UPI Configuration (money settles directly to linked bank account; verified manually by manager)
+UPI_VPA = os.getenv("UPI_VPA", "mohammadali8587@sbi").strip()
+UPI_PAYEE_NAME = os.getenv("UPI_PAYEE_NAME", "AZHAR ALI").strip()
+UPI_PAYMENT_TTL_MINUTES = int(os.getenv("UPI_PAYMENT_TTL_MINUTES", "15"))
+
+# Cash at Counter
+CASH_AT_COUNTER_ENABLED = os.getenv("CASH_AT_COUNTER_ENABLED", "true").lower() in ("1", "true", "yes")
+
+# Razorpay Payment Gateway (optional — enables automatic server-verified UPI/Card capture, webhooks & real refunds)
+RAZORPAY_KEY_ID = os.getenv("RAZORPAY_KEY_ID", "").strip()
+RAZORPAY_KEY_SECRET = os.getenv("RAZORPAY_KEY_SECRET", "").strip()
+RAZORPAY_WEBHOOK_SECRET = os.getenv("RAZORPAY_WEBHOOK_SECRET", "").strip()
+RAZORPAY_ENABLED = bool(RAZORPAY_KEY_ID and RAZORPAY_KEY_SECRET)
+
+
+def get_active_payment_modes() -> list[str]:
+    modes = []
+    if RAZORPAY_ENABLED:
+        modes.append("RAZORPAY")
+    if UPI_VPA:
+        modes.append("UPI_DIRECT")
+    if CASH_AT_COUNTER_ENABLED:
+        modes.append("CASH_AT_COUNTER")
+    if SANDBOX_PAYMENTS and APP_ENV != "production":
+        modes.append("SANDBOX")
+    return modes
+
+
+# Configurable Business Rules (synced with system_settings table)
 DEFAULT_SETTINGS = {
     "tax_rate_percent": float(os.getenv("TAX_RATE_PERCENT", "5.0")),
     "high_value_order_threshold": float(os.getenv("HIGH_VALUE_ORDER_THRESHOLD", "1500.0")),
@@ -28,9 +56,12 @@ DEFAULT_SETTINGS = {
     "large_refund_threshold": float(os.getenv("LARGE_REFUND_THRESHOLD", "300.0")),
     "stock_reservation_ttl_minutes": int(os.getenv("STOCK_RESERVATION_TTL_MINUTES", "15")),
     "low_stock_default_reorder": int(os.getenv("LOW_STOCK_DEFAULT_REORDER", "5")),
+    "upi_payment_ttl_minutes": UPI_PAYMENT_TTL_MINUTES,
+    "upi_vpa": UPI_VPA,
+    "upi_payee_name": UPI_PAYEE_NAME,
     "currency_symbol": "₹",
     "restaurant_name": "AAS Restaurant",
-    "payment_mode": "SANDBOX" if SANDBOX_PAYMENTS else "LIVE_NOT_CONFIGURED",
+    "payment_mode": "+".join(get_active_payment_modes()) or "CASH_AT_COUNTER",
 }
 
 # Security & Rate Limiting

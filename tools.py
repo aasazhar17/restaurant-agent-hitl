@@ -26,6 +26,8 @@ from services.orders import (
     modify_order_service,
 )
 from services.payments import (
+    create_cash_at_counter_payment_service,
+    create_upi_direct_payment_service,
     initiate_payment_service,
     request_refund_service,
 )
@@ -362,6 +364,35 @@ def assign_table(order_id: int, table_number: str, config: RunnableConfig = None
         return f"Error: Order #{order_id} does not belong to your session."
     ok, msg = assign_table_to_order_service(order_id, table_number, actor=thread_id or "customer", actor_role="CUSTOMER")
     return msg if ok else f"Error assigning table: {msg}"
+
+
+@tool
+def start_upi_payment(order_id: int, config: RunnableConfig = None) -> str:
+    """
+    Generate a dynamic per-order UPI QR payment intent directly to AAS Restaurant's official UPI ID.
+    Does NOT mark the order PAID — stays PAYMENT_PENDING until the manager verifies bank receipt.
+    """
+    thread_id = _get_thread_id(config)
+    ok, pay, msg = create_upi_direct_payment_service(order_id=order_id, thread_id=thread_id, actor=thread_id or "customer", actor_role="CUSTOMER")
+    if not ok:
+        return f"UPI QR error: {msg}"
+    return (
+        f"UPI QR READY for Order #{order_id}: Pay exactly ₹{float(pay['amount']):.2f} to UPI ID '{pay['vpa']}' "
+        f"(Payee: {pay['payee_name']}, Ref: {pay['transaction_ref']}). "
+        f"Please click the 'Pay Online (UPI QR)' button under My Session Orders to scan the QR or open GPay/PhonePe/Paytm/BHIM, "
+        f"then enter your 12-digit UTR. Note: Screenshots or claims are NOT accepted as proof; the order turns PAID once our manager verifies the bank credit."
+    )
+
+
+@tool
+def select_cash_at_counter(order_id: int, config: RunnableConfig = None) -> str:
+    """
+    Set an order's payment method to Cash at Counter.
+    Customer visits the restaurant counter and pays cash there; order stays unpaid until staff confirms cash collection.
+    """
+    thread_id = _get_thread_id(config)
+    ok, pay, msg = create_cash_at_counter_payment_service(order_id=order_id, thread_id=thread_id, actor=thread_id or "customer", actor_role="CUSTOMER")
+    return msg if ok else f"Cash option error: {msg}"
 
 
 @tool

@@ -60,9 +60,9 @@ function statusBadge(status) {
     const s = String(status || '').toUpperCase();
     if (['APPROVED', 'CONFIRMED', 'PAID', 'COMPLETED', 'SERVED', 'DELIVERED', 'READY', 'AVAILABLE', 'RESOLVED'].includes(s))
         return `<span class="badge badge-ok">${escapeHtml(s)}</span>`;
-    if (['PENDING_APPROVAL', 'PENDING', 'PAYMENT_PENDING', 'REFUND_PENDING', 'PREPARING', 'ACCEPTED', 'CANCEL_REQUESTED', 'RESERVED', 'PARTIALLY_REFUNDED'].includes(s))
+    if (['PENDING_APPROVAL', 'PENDING', 'PAYMENT_PENDING', 'CASH_DUE_AT_COUNTER', 'REFUND_PENDING', 'PREPARING', 'ACCEPTED', 'CANCEL_REQUESTED', 'RESERVED', 'PARTIALLY_REFUNDED'].includes(s))
         return `<span class="badge badge-warn">${escapeHtml(s)}</span>`;
-    if (['REJECTED', 'CANCELLED', 'PAYMENT_FAILED', 'REFUND_FAILED', 'CRITICAL', 'OCCUPIED', 'ESCALATED', 'OPEN'].includes(s))
+    if (['REJECTED', 'CANCELLED', 'PAYMENT_FAILED', 'PAYMENT_EXPIRED', 'REFUND_FAILED', 'CRITICAL', 'OCCUPIED', 'ESCALATED', 'OPEN'].includes(s))
         return `<span class="badge badge-danger">${escapeHtml(s)}</span>`;
     return `<span class="badge badge-info">${escapeHtml(s)}</span>`;
 }
@@ -282,23 +282,124 @@ async function refreshCustomerOrders() {
                 <strong>#${o.order_id}</strong> ${statusBadge(o.status)} ${statusBadge(o.payment_status)}
                 <div style="color:var(--text-muted);font-size:0.72rem;">${o.items.map(i => `${escapeHtml(i.name)} x${i.qty}`).join(', ')} • <strong>${money(o.final_total || o.total_price)}</strong>${o.table_number ? ` • Table ${escapeHtml(o.table_number)}` : ''}</div>
             </div>
-            <div style="display:flex;gap:4px;">
-                ${o.payment_status !== 'PAID' && !['CANCELLED', 'REJECTED'].includes(o.status) ? `<button class="btn btn-success btn-small" onclick="sandboxPay(${o.order_id})">Pay (Sandbox)</button>` : ''}
+            <div style="display:flex;gap:4px;flex-wrap:wrap;">
+                ${o.payment_status !== 'PAID' && !['CANCELLED', 'REJECTED'].includes(o.status) ? `
+                    <button class="btn btn-primary btn-small" onclick="openUpiQrPayment(${o.order_id})"><i class="fa-solid fa-qrcode"></i> Pay Online (UPI)</button>
+                    <button class="btn btn-success btn-small" onclick="selectCashAtCounter(${o.order_id})"><i class="fa-solid fa-money-bill-wave"></i> Cash at Counter</button>
+                ` : ''}
                 ${!['CANCELLED', 'COMPLETED', 'DELIVERED', 'SERVED', 'REJECTED'].includes(o.status) ? `<button class="btn btn-danger btn-small" onclick="customerCancel(${o.order_id})">Cancel</button>` : ''}
             </div>
         </div>
     `).join('');
 }
 
-async function sandboxPay(orderId) {
-    if (!confirm(`Simulate a SANDBOX payment (NOT real money) for Order #${orderId}?`)) return;
-    const { ok, data } = await apiFetch('/payments/sandbox', {
+let _qrExpiryTimer = null;
+function closePaymentModal() {
+    clearInterval(_qrExpiryTimer);
+    document.getElementById('paymentModal').style.display = 'none';
+}
+
+function copyText(val, label) {
+    navigator.clipboard?.writeText(val).then(() => showToast(`${label} copied!`)).catch(() => prompt(`Copy ${label}:`, val));
+}
+
+async function openUpiQrPayment(orderId) {
+    const { ok, data } = await apiFetch('/payments/upi-direct', {
         method: 'POST',
-        body: JSON.stringify({ order_id: orderId, thread_id: currentThreadId, method: 'SANDBOX_UPI', simulate_outcome: 'SUCCESS', idempotency_key: `ui_${orderId}_${Date.now()}` }),
+        body: JSON.stringify({ order_id: orderId, thread_id: currentThreadId }),
     });
-    showToast(data.message || data.detail || 'Payment attempted', !ok);
+    if (!ok) {
+        showToast(data.detail || 'Could not generate UPI QR', true);
+        return;
+    }
+    const p = data.payment;
+    const links = data.app_links || {};
+    const vpa = p.vpa || 'mohammadali8587@sbi';
+    const payee = p.payee_name || 'AZHAR ALI';
+
+    document.getElementById('payModalTitle').innerHTML = `<i class="fa-solid fa-qrcode"></i> Pay Order #${orderId} — ${money(p.amount)}`;
+    document.getElementById('payModalBody').innerHTML = `
+        <div style="font-size:0.84rem;color:var(--text-muted);">Scan with <strong>GPay, PhonePe, Paytm, BHIM</strong> or any UPI app</div>
+        <div class="qr-box">
+            <img src="${escapeHtml(data.qr_url)}?t=${Date.now()}" alt="Dynamic UPI QR Code">
+        </div>
+        <div><strong>${escapeHtml(payee)}</strong></div>
+        <div class="upi-id-pill">
+            <code>${escapeHtml(vpa)}</code>
+            <button class="btn btn-small" onclick="copyText('${escapeHtml(vpa)}', 'UPI ID')"><i class="fa-regular fa-copy"></i></button>
+        </div>
+        <div style="font-size:0.76rem;color:var(--text-muted);">Ref: <code>${escapeHtml(p.transaction_ref)}</code> • Expires in: <strong id="qrTimer">--:--</strong></div>
+        <div class="upi-apps-row">
+            <a class="btn btn-primary btn-small" href="${escapeHtml(links.gpay || links.upi)}">Google Pay</a>
+            <a class="btn btn-primary btn-small" href="${escapeHtml(links.phonepe || links.upi)}">PhonePe</a>
+            <a class="btn btn-primary btn-small" href="${escapeHtml(links.paytm || links.upi)}">Paytm</a>
+            <a class="btn btn-success btn-small" href="${escapeHtml(links.upi || '#')}">Any UPI / BHIM</a>
+        </div>
+        <div class="pay-warning">
+            <i class="fa-solid fa-shield-halved"></i> <strong>Important:</strong> Screenshots or claims are NOT accepted as proof. After paying exact <strong>${money(p.amount)}</strong>, enter your 12-digit UTR below. Order marks <strong>PAID</strong> once our manager verifies the credit in the bank account.
+        </div>
+        <div style="display:flex;gap:6px;margin-top:8px;">
+            <input type="text" id="utrInput" class="note-input" placeholder="Enter 12-digit UPI UTR / Ref No.">
+            <button class="btn btn-success btn-small" onclick="submitUtr(${p.payment_id})">Submit UTR</button>
+        </div>
+        <button class="btn btn-small" style="width:100%;margin-top:8px;" onclick="selectCashAtCounter(${orderId})"><i class="fa-solid fa-money-bill-wave"></i> Prefer Cash? Pay at Counter</button>
+    `;
+    document.getElementById('paymentModal').style.display = 'flex';
     refreshCustomerOrders();
-    if (currentUser && ['MANAGER', 'ADMIN'].includes(currentUser.role)) loadPayments();
+
+    // Live expiry countdown
+    clearInterval(_qrExpiryTimer);
+    if (p.expires_at) {
+        const expMs = new Date(p.expires_at).getTime();
+        const tick = () => {
+            const left = Math.max(0, Math.floor((expMs - Date.now()) / 1000));
+            const el = document.getElementById('qrTimer');
+            if (!el) return clearInterval(_qrExpiryTimer);
+            const m = String(Math.floor(left / 60)).padStart(2, '0');
+            const s = String(left % 60).padStart(2, '0');
+            el.textContent = left > 0 ? `${m}:${s}` : 'EXPIRED';
+            if (left === 0) clearInterval(_qrExpiryTimer);
+        };
+        tick();
+        _qrExpiryTimer = setInterval(tick, 1000);
+    }
+}
+
+async function submitUtr(paymentId) {
+    const utr = (document.getElementById('utrInput')?.value || '').trim();
+    if (!utr) return showToast('Enter your 12-digit UTR number.', true);
+    const { ok, data } = await apiFetch('/payments/upi-utr', {
+        method: 'POST',
+        body: JSON.stringify({ payment_id: paymentId, utr_ref: utr, thread_id: currentThreadId }),
+    });
+    showToast(data.message || data.detail, !ok);
+    if (ok) {
+        closePaymentModal();
+        refreshCustomerOrders();
+        if (currentUser) loadPayments();
+    }
+}
+
+async function selectCashAtCounter(orderId) {
+    const { ok, data } = await apiFetch('/payments/cash', {
+        method: 'POST',
+        body: JSON.stringify({ order_id: orderId, thread_id: currentThreadId }),
+    });
+    if (!ok) return showToast(data.detail || 'Could not select cash', true);
+    const p = data.payment;
+    document.getElementById('payModalTitle').innerHTML = `<i class="fa-solid fa-money-bill-wave"></i> Pay Cash at Counter`;
+    document.getElementById('payModalBody').innerHTML = `
+        <div class="cash-box">
+            <strong>Order #${orderId}</strong> — Amount Due: <strong>${money(p.amount)}</strong><br>
+            Reference: <code>${escapeHtml(p.transaction_ref)}</code><br><br>
+            Please visit the <strong>AAS Restaurant Counter</strong>, share your Order ID <strong>#${orderId}</strong>, and pay <strong>${money(p.amount)}</strong> in cash.<br><br>
+            <em>Status stays <strong>CASH_DUE_AT_COUNTER</strong> until our staff collects and confirms your payment.</em>
+        </div>
+        <button class="btn btn-primary" style="width:100%;" onclick="closePaymentModal()">Got It</button>
+    `;
+    document.getElementById('paymentModal').style.display = 'flex';
+    refreshCustomerOrders();
+    if (currentUser) loadPayments();
 }
 
 async function customerCancel(orderId) {
@@ -684,15 +785,24 @@ async function loadPayments() {
         </div>
     `).join('');
 
-    pEl.innerHTML = (pRes.data.payments || []).map(p => `
+    pEl.innerHTML = (pRes.data.payments || []).map(p => {
+        const isPendingVerify = ['PAYMENT_PENDING', 'CASH_DUE_AT_COUNTER', 'PAYMENT_EXPIRED'].includes(p.status);
+        const btnLabel = p.provider === 'CASH_COUNTER' ? 'Cash Collected' : 'Verify & Mark Paid';
+        const utrHtml = p.utr_ref ? ` • UTR: <code>${escapeHtml(p.utr_ref)}</code>` : '';
+        return `
         <div class="compact-row">
-            <span><strong>${escapeHtml(p.transaction_ref)}</strong> • Order #${p.order_id} • ${money(p.amount)} (${escapeHtml(p.provider)})</span>
-            <span style="display:flex;gap:6px;align-items:center;">
+            <span>
+                <strong>${escapeHtml(p.transaction_ref)}</strong> • Order #${p.order_id} • <strong>${money(p.amount)}</strong> (${escapeHtml(p.provider)})${utrHtml}
+                ${p.verified_by ? `<div style="font-size:0.68rem;color:var(--success);">Verified by ${escapeHtml(p.verified_by)}</div>` : ''}
+            </span>
+            <span style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
                 ${statusBadge(p.status)}
-                ${p.status === 'PAYMENT_PENDING' ? `<button class="btn btn-success btn-small" onclick="reconcilePay(${p.payment_id}, 'PAID')">Mark Paid</button>` : ''}
+                ${isPendingVerify ? `<button class="btn btn-success btn-small" onclick="reconcilePay(${p.payment_id}, 'PAID', '${escapeHtml(p.utr_ref || '')}')">${btnLabel}</button>` : ''}
+                ${isPendingVerify ? `<button class="btn btn-danger btn-small" onclick="reconcilePay(${p.payment_id}, 'PAYMENT_FAILED', '')">Failed</button>` : ''}
             </span>
         </div>
-    `).join('') || '<div class="empty-state">No payments yet.</div>';
+    `;
+    }).join('') || '<div class="empty-state">No payments yet.</div>';
 }
 
 async function decideRefund(id, decision) {
@@ -702,11 +812,17 @@ async function decideRefund(id, decision) {
     loadAnalytics();
 }
 
-async function reconcilePay(id, finalStatus) {
-    const { ok, data } = await apiFetch(`/payments/${id}/reconcile`, { method: 'POST', body: JSON.stringify({ final_status: finalStatus }) });
+async function reconcilePay(id, finalStatus, existingUtr = '') {
+    let utr = existingUtr;
+    if (finalStatus === 'PAID') {
+        const confirmed = confirm(`ONLY confirm if you ACTUALLY received this money in your SBI bank/UPI app or cash counter!\n\nMark Payment #${id} as PAID?`);
+        if (!confirmed) return;
+    }
+    const { ok, data } = await apiFetch(`/payments/${id}/reconcile`, { method: 'POST', body: JSON.stringify({ final_status: finalStatus, utr_ref: utr || null }) });
     showToast(data.message || data.detail, !ok);
     loadPayments();
     loadAnalytics();
+    refreshCustomerOrders();
 }
 
 // ==================== TABLES ====================

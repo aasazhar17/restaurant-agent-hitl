@@ -25,7 +25,7 @@ def get_dashboard_analytics() -> dict:
         paid_orders = int(conn.execute("SELECT COUNT(*) FROM orders WHERE payment_status IN ('PAID', 'PARTIALLY_REFUNDED')").fetchone()[0])
         pending_orders = int(conn.execute("SELECT COUNT(*) FROM orders WHERE status IN ('PENDING_APPROVAL', 'PENDING_CONFIRMATION', 'CANCEL_REQUESTED')").fetchone()[0])
         cancelled_orders = int(conn.execute("SELECT COUNT(*) FROM orders WHERE status = 'CANCELLED'").fetchone()[0])
-        outstanding_amount = float(conn.execute("SELECT COALESCE(SUM(final_total), 0) FROM orders WHERE payment_status IN ('UNPAID', 'PAYMENT_PENDING', 'PAYMENT_FAILED') AND status NOT IN ('CANCELLED', 'REJECTED')").fetchone()[0])
+        outstanding_amount = float(conn.execute("SELECT COALESCE(SUM(final_total), 0) FROM orders WHERE payment_status IN ('UNPAID', 'PAYMENT_PENDING', 'CASH_DUE_AT_COUNTER', 'PAYMENT_FAILED', 'PAYMENT_EXPIRED') AND status NOT IN ('CANCELLED', 'REJECTED')").fetchone()[0])
 
         # Tax & Estimated Gross Profit from PAID order_items snapshots
         tax_collected = float(conn.execute("SELECT COALESCE(SUM(tax_amount), 0) FROM orders WHERE payment_status IN ('PAID', 'PARTIALLY_REFUNDED')").fetchone()[0])

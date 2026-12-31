@@ -344,6 +344,30 @@ body {
 .form-error { color: #fca5a5; font-size: 0.8rem; margin-bottom: 6px; }
 .modal-note { margin-top: 12px; font-size: 0.72rem; color: var(--text-muted); }
 
+.qr-box {
+    background: #fff;
+    padding: 12px;
+    border-radius: 12px;
+    display: inline-block;
+    margin: 10px auto;
+    box-shadow: 0 4px 18px rgba(0, 0, 0, 0.35);
+}
+.qr-box img { width: 210px; height: 210px; display: block; }
+.upi-apps-row { display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px; margin: 10px 0; }
+.upi-id-pill {
+    display: inline-flex; align-items: center; gap: 8px;
+    background: rgba(147, 51, 234, 0.16); border: 1px solid rgba(168, 85, 247, 0.45);
+    padding: 6px 12px; border-radius: 999px; font-size: 0.85rem; margin: 6px 0;
+}
+.pay-warning {
+    font-size: 0.74rem; color: var(--warning); background: rgba(245, 158, 11, 0.1);
+    border: 1px solid rgba(245, 158, 11, 0.35); border-radius: 8px; padding: 8px; margin: 8px 0; text-align: left;
+}
+.cash-box {
+    background: rgba(16, 185, 129, 0.1); border: 1px solid rgba(16, 185, 129, 0.45);
+    border-radius: 10px; padding: 14px; margin: 10px 0; text-align: left; font-size: 0.86rem;
+}
+
 .toast {
     position: fixed; bottom: 20px; right: 20px; padding: 10px 16px; border-radius: 10px;
     background: #1e1b4b; border: 1px solid rgba(168, 85, 247, 0.6); color: #fff;

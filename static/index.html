@@ -20,7 +20,7 @@
             <div class="brand">
                 <i class="fa-solid fa-utensils logo-icon"></i>
                 <div class="brand-text">
-                    <h1>AAS Restaurant <span class="badge badge-sandbox">SANDBOX PAY</span></h1>
+                    <h1>AAS Restaurant <span class="badge badge-ok" id="headerPayBadge">UPI + CASH</span></h1>
                     <span class="tagline">LangGraph AI Agent • HITL Approval • KDS • Food Safety • P&amp;L</span>
                 </div>
             </div>
@@ -60,6 +60,17 @@
                 <div class="modal-note">
                     Default dev accounts come from environment variables (<code>ADMIN_USERNAME</code>, <code>MANAGER_USERNAME</code>, <code>KITCHEN_USERNAME</code>, <code>STAFF_USERNAME</code>).
                 </div>
+            </div>
+        </div>
+
+        <!-- PAYMENT MODAL (DYNAMIC UPI QR + APPS + UTR + CASH AT COUNTER) -->
+        <div id="paymentModal" class="modal-overlay" style="display:none;">
+            <div class="modal-card" style="max-width:430px;text-align:center;">
+                <div class="modal-header">
+                    <h3 id="payModalTitle"><i class="fa-solid fa-qrcode"></i> Pay Order</h3>
+                    <button class="btn btn-small" onclick="closePaymentModal()"><i class="fa-solid fa-times"></i></button>
+                </div>
+                <div id="payModalBody"></div>
             </div>
         </div>
 
@@ -213,7 +224,7 @@
                     <!-- TAB: PAYMENTS & REFUNDS -->
                     <div class="tab-pane" id="pane-payments">
                         <div class="section-header-row">
-                            <h3><i class="fa-solid fa-indian-rupee-sign"></i> Payments &amp; Refunds (SANDBOX)</h3>
+                            <h3><i class="fa-solid fa-indian-rupee-sign"></i> Payments, UPI Verification &amp; Refunds</h3>
                             <button class="btn btn-small" onclick="loadPayments()"><i class="fa-solid fa-arrows-rotate"></i></button>
                         </div>
                         <div id="refundsList" class="card-stack"></div>

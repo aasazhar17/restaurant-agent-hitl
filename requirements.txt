@@ -6,3 +6,5 @@ langchain-groq
 python-dotenv
 aiofiles
 pydantic
+segno
+httpx

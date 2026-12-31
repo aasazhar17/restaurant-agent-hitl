@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Optional
 
 from fastapi import Depends, FastAPI, HTTPException, Request, Response
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response as FastAPIResponse
 from fastapi.staticfiles import StaticFiles
 from langchain_core.messages import AIMessage, HumanMessage
 from langgraph.types import Command
@@ -34,6 +34,7 @@ from graph import get_graph_diagram, graph, reset_graph_memory
 from schemas import (
     ApproveRequest,
     CancelRequest,
+    CashPaymentRequest,
     ChatRequest,
     ComplaintCreateRequest,
     ComplaintResolveRequest,
@@ -49,6 +50,8 @@ from schemas import (
     OrderCreateRequest,
     PartialApproveRequest,
     QuarantineRequest,
+    RazorpayOrderRequest,
+    RazorpayVerifyRequest,
     ReconcilePaymentRequest,
     RefundDecisionRequest,
     RefundRequest,
@@ -57,6 +60,8 @@ from schemas import (
     SettingUpdateRequest,
     StockAdjustmentRequest,
     TableAssignRequest,
+    UpiDirectRequest,
+    UpiUtrRequest,
     WasteRequest,
 )
 from security import (
@@ -104,12 +109,20 @@ from services.orders import (
     transition_order_status_service,
 )
 from services.payments import (
+    build_upi_app_links,
+    create_cash_at_counter_payment_service,
+    create_razorpay_order_service,
+    create_upi_direct_payment_service,
     decide_refund_service,
+    generate_qr_svg,
     get_all_payments_db,
     get_all_refunds_db,
     initiate_payment_service,
+    process_razorpay_webhook_service,
     reconcile_payment_service,
     request_refund_service,
+    submit_upi_utr_service,
+    verify_razorpay_signature_service,
 )
 
 logging.basicConfig(
@@ -221,8 +234,11 @@ async def security_headers_middleware(request: Request, call_next):
 async def health_check():
     return {
         "status": "ok",
-        "version": "3.0",
-        "payment_mode": "SANDBOX" if config.SANDBOX_PAYMENTS else "LIVE_NOT_CONFIGURED",
+        "version": "3.1",
+        "payment_modes": config.get_active_payment_modes(),
+        "upi_direct_enabled": bool(config.UPI_VPA),
+        "razorpay_enabled": config.RAZORPAY_ENABLED,
+        "cash_at_counter_enabled": config.CASH_AT_COUNTER_ENABLED,
         "persistent_checkpointer": True,
     }
 
@@ -777,9 +793,109 @@ async def create_reservation(body: ReservationRequest, user: dict = Depends(requ
 
 # ==================== PAYMENTS & REFUNDS ====================
 
+@app.get("/payments/config")
+async def public_payment_config():
+    """Return ONLY public payment configuration (NEVER secrets!)."""
+    return {
+        "modes": config.get_active_payment_modes(),
+        "upi_direct_enabled": bool(config.UPI_VPA),
+        "upi_vpa": config.UPI_VPA,
+        "upi_payee_name": config.UPI_PAYEE_NAME,
+        "upi_ttl_minutes": config.UPI_PAYMENT_TTL_MINUTES,
+        "cash_at_counter_enabled": config.CASH_AT_COUNTER_ENABLED,
+        "razorpay_enabled": config.RAZORPAY_ENABLED,
+        "razorpay_key_id": config.RAZORPAY_KEY_ID if config.RAZORPAY_ENABLED else "",
+        "sandbox_enabled": config.SANDBOX_PAYMENTS and config.APP_ENV != "production",
+    }
+
+
+@app.post("/payments/upi-direct")
+async def create_upi_direct_api(body: UpiDirectRequest, req: Request):
+    user = _get_current_staff(req)
+    actor = user["username"] if user else (body.thread_id or "customer")
+    role = user["role"] if user else "CUSTOMER"
+    ok, pay, msg = create_upi_direct_payment_service(
+        order_id=body.order_id,
+        thread_id=body.thread_id,
+        idempotency_key=body.idempotency_key,
+        actor=actor,
+        actor_role=role,
+    )
+    if not ok:
+        raise HTTPException(status_code=400, detail=msg)
+    return {
+        "payment": pay,
+        "qr_url": f"/payments/upi-qr/{pay['payment_id']}",
+        "app_links": pay.get("app_links") or build_upi_app_links(pay.get("upi_uri", "")),
+        "message": msg,
+    }
+
+
+@app.get("/payments/upi-qr/{payment_id}")
+async def get_upi_qr_image(payment_id: int):
+    conn = get_connection()
+    try:
+        row = conn.execute("SELECT upi_uri, status FROM payments WHERE payment_id = ?", (payment_id,)).fetchone()
+        if not row or not row["upi_uri"]:
+            raise HTTPException(status_code=404, detail="UPI QR payment not found.")
+        svg = generate_qr_svg(row["upi_uri"], scale=6)
+        return FastAPIResponse(content=svg, media_type="image/svg+xml", headers={"Cache-Control": "no-store"})
+    finally:
+        conn.close()
+
+
+@app.post("/payments/upi-utr")
+async def submit_upi_utr_api(body: UpiUtrRequest):
+    ok, msg = submit_upi_utr_service(body.payment_id, body.utr_ref, thread_id=body.thread_id)
+    if not ok:
+        raise HTTPException(status_code=400, detail=msg)
+    return {"message": msg, "status": "PAYMENT_PENDING"}
+
+
+@app.post("/payments/cash")
+async def select_cash_at_counter_api(body: CashPaymentRequest, req: Request):
+    user = _get_current_staff(req)
+    actor = user["username"] if user else (body.thread_id or "customer")
+    role = user["role"] if user else "CUSTOMER"
+    ok, pay, msg = create_cash_at_counter_payment_service(body.order_id, thread_id=body.thread_id, actor=actor, actor_role=role)
+    if not ok:
+        raise HTTPException(status_code=400, detail=msg)
+    _sync_graph_event(pay["thread_id"], f"Payment Update: Order #{body.order_id} selected Cash at Counter (₹{float(pay['amount']):.2f}). Please pay at the counter.")
+    return {"payment": pay, "message": msg}
+
+
+@app.post("/payments/razorpay/order")
+async def create_razorpay_order_api(body: RazorpayOrderRequest, req: Request):
+    user = _get_current_staff(req)
+    actor = user["username"] if user else (body.thread_id or "customer")
+    role = user["role"] if user else "CUSTOMER"
+    ok, data, msg = create_razorpay_order_service(body.order_id, thread_id=body.thread_id, actor=actor, actor_role=role)
+    if not ok:
+        raise HTTPException(status_code=400, detail=msg)
+    return {"checkout": data, "message": msg}
+
+
+@app.post("/payments/razorpay/verify")
+async def verify_razorpay_api(body: RazorpayVerifyRequest):
+    ok, msg = verify_razorpay_signature_service(body.razorpay_order_id, body.razorpay_payment_id, body.razorpay_signature)
+    if not ok:
+        raise HTTPException(status_code=400, detail=msg)
+    return {"message": msg, "status": "PAID"}
+
+
+@app.post("/webhooks/razorpay")
+async def razorpay_webhook_api(req: Request):
+    raw_body = await req.body()
+    sig = req.headers.get("X-Razorpay-Signature", "")
+    ok, msg = process_razorpay_webhook_service(raw_body, sig)
+    if not ok:
+        raise HTTPException(status_code=400, detail=msg)
+    return {"status": "ok", "message": msg}
+
+
 @app.get("/payments")
-async def list_payments(user: dict = Depends(require_roles("MANAGER", "ADMIN"))):
-    return {"payments": get_all_payments_db(), "sandbox_mode": config.SANDBOX_PAYMENTS}
+async def list_payments(user: dict = Depends(require_roles("STAFF", "MANAGER", "ADMIN"))):
+    return {"payments": get_all_payments_db(), "modes": config.get_active_payment_modes(), "upi_vpa": config.UPI_VPA}
 
 
 @app.post("/payments/sandbox")
@@ -802,10 +918,20 @@ async def pay_sandbox(body: SandboxPaymentRequest, req: Request):
 
 
 @app.post("/payments/{payment_id}/reconcile")
-async def reconcile_payment(payment_id: int, body: ReconcilePaymentRequest, user: dict = Depends(require_roles("MANAGER", "ADMIN"))):
-    ok, msg = reconcile_payment_service(payment_id, body.final_status, user["username"])
+async def reconcile_payment(payment_id: int, body: ReconcilePaymentRequest, user: dict = Depends(require_roles("STAFF", "MANAGER", "ADMIN"))):
+    # Only MANAGER/ADMIN can verify UPI/online bank credits; STAFF can only mark CASH_COUNTER collected
+    conn = get_connection()
+    prow = conn.execute("SELECT provider, order_id, thread_id FROM payments WHERE payment_id = ?", (payment_id,)).fetchone()
+    conn.close()
+    if not prow:
+        raise HTTPException(status_code=404, detail="Payment not found.")
+    if prow["provider"] != "CASH_COUNTER" and not has_role(user["role"], {"MANAGER", "ADMIN"}):
+        raise HTTPException(status_code=403, detail="Only Manager or Admin can verify online/UPI payments.")
+
+    ok, msg = reconcile_payment_service(payment_id, body.final_status, user["username"], utr_ref=body.utr_ref)
     if not ok:
         raise HTTPException(status_code=400, detail=msg)
+    _sync_graph_event(prow["thread_id"], f"Payment Verified: Order #{prow['order_id']} payment #{payment_id} marked {body.final_status.upper()} by {user['username']}.")
     return {"message": msg}
 
 
