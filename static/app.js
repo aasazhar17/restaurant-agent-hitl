@@ -1,161 +1,29 @@
-// static/app.js
+// static/app.js - AAS Restaurant v3 Full-Stack Operations Console (Zero Mock Data)
 
 let currentThreadId = 'cust_session_1';
-let isVisualizerOpen = false;
+let authToken = localStorage.getItem('aas_staff_token') || null;
+let currentUser = null;
+let isSending = false;
 
-// DOM Elements
 const chatArea = document.getElementById('chatArea');
 const userInput = document.getElementById('userInput');
 const sendBtn = document.getElementById('sendBtn');
 const threadIdSelect = document.getElementById('threadIdSelect');
-const resetDbBtn = document.getElementById('resetDbBtn');
-const inventoryBody = document.getElementById('inventoryBody');
-const hitlQueue = document.getElementById('hitlQueue');
-const ordersList = document.getElementById('ordersList');
-const pendingCount = document.getElementById('pendingCount');
-const refreshMenuBtn = document.getElementById('refreshMenuBtn');
-const refreshOrdersBtn = document.getElementById('refreshOrdersBtn');
-const visualizerHeader = document.getElementById('visualizerHeader');
-const visualizerContent = document.getElementById('visualizerContent');
-const visualizerToggleIcon = document.getElementById('visualizerToggleIcon');
-const mermaidDiagram = document.getElementById('mermaidDiagram');
 
-// Initialize Mermaid
 if (window.mermaid) {
-    mermaid.initialize({
-        startOnLoad: false,
-        theme: 'dark',
-        securityLevel: 'loose',
-        flowchart: { useMaxWidth: true, htmlLabels: true }
-    });
+    mermaid.initialize({ startOnLoad: false, theme: 'dark', securityLevel: 'loose', flowchart: { useMaxWidth: true, htmlLabels: true } });
 }
 
-// Initialize App
-document.addEventListener('DOMContentLoaded', () => {
-    currentThreadId = threadIdSelect.value;
-    refreshMenu();
-    refreshOrders();
-    loadThreadHistory(currentThreadId);
-
-    // Set default tab on mobile viewports
-    if (window.innerWidth <= 1024) {
-        switchMobileTab('chat');
-    }
-
-    // Event Listeners
-    sendBtn.addEventListener('click', sendMessage);
-    userInput.addEventListener('keypress', (e) => {
-        if (e.key === 'Enter') sendMessage();
-    });
-
-    threadIdSelect.addEventListener('change', (e) => {
-        currentThreadId = e.target.value;
-        loadThreadHistory(currentThreadId);
-    });
-
-    resetDbBtn.addEventListener('click', resetSystem);
-    refreshMenuBtn.addEventListener('click', refreshMenu);
-    refreshOrdersBtn.addEventListener('click', refreshOrders);
-
-    // Toggle Flow Visualizer
-    visualizerHeader.addEventListener('click', toggleVisualizer);
-});
-
-// Load real conversation history from LangGraph memory for the active session
-async function loadThreadHistory(threadId) {
-    const defaultWelcome = `
-        <div class="message bot-message">
-            <div class="msg-avatar"><i class="fa-solid fa-robot"></i></div>
-            <div class="msg-content-wrapper">
-                <div class="msg-sender">AAS Restaurant</div>
-                <div class="msg-text">Welcome! Active session: <strong>${escapeHtml(threadId)}</strong>. I can show our live menu, take your food order, modify it, or check your order status. Check out our menu on the right!</div>
-            </div>
-        </div>
-    `;
-    try {
-        const response = await fetch(`/history/${encodeURIComponent(threadId)}`);
-        if (!response.ok) {
-            chatArea.innerHTML = defaultWelcome;
-            return;
-        }
-        const data = await response.json();
-        const messages = data.messages || [];
-        chatArea.innerHTML = defaultWelcome;
-        messages.forEach(m => {
-            if (m.sender === 'user') {
-                appendMessage('user', m.text);
-            } else {
-                appendMessage('bot', formatBotMarkdown(m.text));
-            }
-        });
-    } catch (err) {
-        console.error("Error loading history:", err);
-        chatArea.innerHTML = defaultWelcome;
-    }
-}
-
-// Toggle LangGraph Visualizer
-function toggleVisualizer() {
-    isVisualizerOpen = !isVisualizerOpen;
-    if (isVisualizerOpen) {
-        visualizerContent.style.display = 'block';
-        visualizerToggleIcon.textContent = 'Hide';
-        visualizerToggleIcon.className = 'badge badge-approved';
-        renderDiagram();
-    } else {
-        visualizerContent.style.display = 'none';
-        visualizerToggleIcon.textContent = 'Show';
-        visualizerToggleIcon.className = 'badge badge-draft';
-    }
-}
-
-// Render Mermaid Diagram
-async function renderDiagram() {
-    if (!window.mermaid) return;
-    try {
-        const response = await fetch('/diagram');
-        const data = await response.json();
-
-        if (data.mermaid) {
-            // Clear previous rendering states
-            mermaidDiagram.removeAttribute('data-processed');
-            mermaidDiagram.textContent = data.mermaid;
-
-            // Re-render
-            await mermaid.parse(data.mermaid);
-            await mermaid.run({
-                nodes: [mermaidDiagram]
-            });
-        }
-    } catch (err) {
-        console.error("Error rendering diagram:", err);
-        mermaidDiagram.innerHTML = `<span style="color: var(--danger)">Failed to render flow visualizer diagram.</span>`;
-    }
-}
-
-// Apply quick prompt chips
-function applyQuickPrompt(text) {
-    userInput.value = text;
-    userInput.focus();
-}
-
-// Format prices
-function formatPrice(amount) {
-    return `₹${amount}`;
-}
-
-// Escape HTML for user-supplied strings
 function escapeHtml(text) {
     const div = document.createElement('div');
     div.textContent = text == null ? '' : String(text);
     return div.innerHTML;
 }
 
-// Safely render lightweight Markdown (after HTML-escaping) for bot messages
 function formatBotMarkdown(text) {
     let html = escapeHtml(text);
-    html = html.replace(/```([\s\S]*?)```/g, '<pre style="white-space:pre-wrap;background:rgba(0,0,0,0.25);padding:8px;border-radius:6px;margin:6px 0;"><code>$1</code></pre>');
-    html = html.replace(/`([^`\n]+)`/g, '<code style="background:rgba(255,255,255,0.08);padding:1px 5px;border-radius:4px;">$1</code>');
+    html = html.replace(/```([\s\S]*?)```/g, '<pre style="white-space:pre-wrap;background:rgba(0,0,0,0.25);padding:6px;border-radius:6px;margin:4px 0;"><code>$1</code></pre>');
+    html = html.replace(/`([^`\n]+)`/g, '<code style="background:rgba(255,255,255,0.08);padding:1px 4px;border-radius:4px;">$1</code>');
     html = html.replace(/^###\s+(.+)$/gm, '<strong>$1</strong>');
     html = html.replace(/^##\s+(.+)$/gm, '<strong>$1</strong>');
     html = html.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
@@ -165,232 +33,234 @@ function formatBotMarkdown(text) {
     return html;
 }
 
-// Refresh Menu Stock Table
-async function refreshMenu() {
-    try {
-        const response = await fetch('/menu');
-        if (!response.ok) return;
-        const data = await response.json();
-        const menu = data.menu;
+function money(val) {
+    const num = Number(val || 0);
+    return `₹${Number.isInteger(num) ? num : num.toFixed(2)}`;
+}
 
-        inventoryBody.innerHTML = '';
-        if (!menu || menu.length === 0) {
-            inventoryBody.innerHTML = '<tr><td colspan="4" class="text-center">Menu is empty.</td></tr>';
-            return;
-        }
+function showToast(msg, isErr = false) {
+    const el = document.getElementById('toast');
+    el.textContent = msg;
+    el.style.borderColor = isErr ? 'rgba(239,68,68,0.75)' : 'rgba(16,185,129,0.75)';
+    el.style.display = 'block';
+    clearTimeout(window._toastTimer);
+    window._toastTimer = setTimeout(() => { el.style.display = 'none'; }, 3500);
+}
 
-        menu.forEach(item => {
-            let stockBadge = '';
-            if (item.available_qty > 5) {
-                stockBadge = `<span class="stock-badge stock-normal">${item.available_qty} In Stock</span>`;
-            } else if (item.available_qty > 0) {
-                stockBadge = `<span class="stock-badge stock-low" style="box-shadow: 0 0 10px rgba(245, 158, 11, 0.4);">${item.available_qty} Low Stock</span>`;
-            } else {
-                stockBadge = `<span class="stock-badge stock-empty" style="box-shadow: 0 0 10px rgba(239, 68, 68, 0.4);">Out of Stock</span>`;
-            }
+async function apiFetch(url, options = {}) {
+    const headers = Object.assign({ 'Content-Type': 'application/json' }, options.headers || {});
+    if (authToken) headers['Authorization'] = `Bearer ${authToken}`;
+    const res = await fetch(url, Object.assign({}, options, { headers }));
+    let data = {};
+    try { data = await res.json(); } catch (_) {}
+    return { ok: res.ok, status: res.status, data };
+}
 
-            const tr = document.createElement('tr');
-            tr.innerHTML = `
-                <td><strong>${escapeHtml(item.name)}</strong></td>
-                <td>${formatPrice(item.price)}</td>
-                <td>${stockBadge}</td>
-                <td><span style="color: ${item.available_qty > 0 ? 'var(--success)' : 'var(--danger)'}; font-weight: 600;">
-                    ${item.available_qty > 0 ? 'Active' : 'Inactive'}
-                </span></td>
-            `;
-            inventoryBody.appendChild(tr);
-        });
-    } catch (err) {
-        console.error("Error refreshing menu:", err);
+function statusBadge(status) {
+    const s = String(status || '').toUpperCase();
+    if (['APPROVED', 'CONFIRMED', 'PAID', 'COMPLETED', 'SERVED', 'DELIVERED', 'READY', 'AVAILABLE', 'RESOLVED'].includes(s))
+        return `<span class="badge badge-ok">${escapeHtml(s)}</span>`;
+    if (['PENDING_APPROVAL', 'PENDING', 'PAYMENT_PENDING', 'REFUND_PENDING', 'PREPARING', 'ACCEPTED', 'CANCEL_REQUESTED', 'RESERVED', 'PARTIALLY_REFUNDED'].includes(s))
+        return `<span class="badge badge-warn">${escapeHtml(s)}</span>`;
+    if (['REJECTED', 'CANCELLED', 'PAYMENT_FAILED', 'REFUND_FAILED', 'CRITICAL', 'OCCUPIED', 'ESCALATED', 'OPEN'].includes(s))
+        return `<span class="badge badge-danger">${escapeHtml(s)}</span>`;
+    return `<span class="badge badge-info">${escapeHtml(s)}</span>`;
+}
+
+// ==================== INIT ====================
+document.addEventListener('DOMContentLoaded', async () => {
+    currentThreadId = threadIdSelect.value;
+
+    sendBtn.addEventListener('click', sendMessage);
+    userInput.addEventListener('keypress', (e) => { if (e.key === 'Enter') sendMessage(); });
+    threadIdSelect.addEventListener('change', () => {
+        currentThreadId = threadIdSelect.value;
+        loadThreadHistory(currentThreadId);
+        refreshCustomerOrders();
+    });
+
+    document.querySelectorAll('.ops-tab').forEach(btn => {
+        btn.addEventListener('click', () => switchOpsTab(btn.dataset.tab));
+    });
+
+    document.getElementById('openLoginBtn').addEventListener('click', () => {
+        document.getElementById('loginModal').style.display = 'flex';
+    });
+    document.getElementById('closeLoginBtn').addEventListener('click', () => {
+        document.getElementById('loginModal').style.display = 'none';
+    });
+    document.getElementById('submitLoginBtn').addEventListener('click', doLogin);
+    document.getElementById('loginPassword').addEventListener('keypress', (e) => { if (e.key === 'Enter') doLogin(); });
+    document.getElementById('resetDbBtn').addEventListener('click', resetSystem);
+
+    await checkAuth();
+    refreshMenu();
+    loadTables();
+    loadThreadHistory(currentThreadId);
+    refreshCustomerOrders();
+});
+
+function switchOpsTab(tab) {
+    document.querySelectorAll('.ops-tab').forEach(b => b.classList.toggle('active', b.dataset.tab === tab));
+    document.querySelectorAll('.tab-pane').forEach(p => p.classList.toggle('active', p.id === `pane-${tab}`));
+    if (tab === 'menu') refreshMenu();
+    if (tab === 'overview') loadAnalytics();
+    if (tab === 'approvals') loadApprovals();
+    if (tab === 'orders') refreshOrders();
+    if (tab === 'kitchen') loadKitchen();
+    if (tab === 'complaints') loadComplaints();
+    if (tab === 'payments') loadPayments();
+    if (tab === 'tables') loadTables();
+    if (tab === 'admin') { loadAdminData(); renderDiagram(); }
+}
+
+// ==================== AUTH ====================
+async function checkAuth() {
+    const { ok, data } = await apiFetch('/auth/me');
+    if (ok && data.authenticated) {
+        currentUser = data.user;
+        renderAuthBar();
+        document.getElementById('staffInventoryTools').style.display = ['ADMIN', 'MANAGER'].includes(currentUser.role) ? 'block' : 'none';
+        refreshAllStaffViews();
+    } else {
+        currentUser = null;
+        renderAuthBar();
+        document.getElementById('staffInventoryTools').style.display = 'none';
     }
 }
 
-// Refresh Orders and HITL queue
-async function refreshOrders() {
-    try {
-        const response = await fetch('/orders');
-        if (!response.ok) return;
-        const data = await response.json();
-        const orders = data.orders;
-
-        // Render Lifecycle Tracker
-        ordersList.innerHTML = '';
-        if (!orders || orders.length === 0) {
-            ordersList.innerHTML = `
-                <div class="no-pending">
-                    <i class="fa-solid fa-receipt"></i>
-                    <p>No orders found in the database. Place one in the chat!</p>
-                </div>
-            `;
-        } else {
-            orders.forEach(order => {
-                const card = document.createElement('div');
-                card.className = 'order-tracker-card';
-
-                const itemsStr = order.items.map(i => `${escapeHtml(i.name)} (x${i.qty})`).join(', ');
-                const statusBadge = getStatusBadge(order.status);
-
-                let actionBtns = '';
-                if (order.status === 'APPROVED') {
-                    actionBtns += `<button class="btn btn-small btn-success" onclick="deliverOrder(${order.order_id})" style="margin-top: 5px;">
-                        <i class="fa-solid fa-truck"></i> Mark Delivered
-                    </button> `;
-                }
-
-                if (order.status === 'APPROVED' || order.status === 'PENDING_APPROVAL') {
-                    actionBtns += `<button class="btn btn-small btn-danger" onclick="cancelOrder(${order.order_id})" style="margin-top: 5px; background: rgba(239, 68, 68, 0.1); border-color: rgba(239, 68, 68, 0.3);">
-                        <i class="fa-solid fa-ban"></i> Cancel Order
-                    </button>`;
-                }
-
-                let noteHtml = order.manager_note ? `<div class="order-note"><i class="fa-solid fa-quote-left"></i> Note: ${escapeHtml(order.manager_note)}</div>` : '';
-                const totalHtml = typeof order.total_price === 'number' ? `<span class="order-total">${formatPrice(order.total_price)}</span>` : '';
-
-                card.innerHTML = `
-                    <div class="order-tracker-row">
-                        <span class="order-number">Order #${order.order_id} ${totalHtml}</span>
-                        ${statusBadge}
-                    </div>
-                    <div class="order-items-desc">${itemsStr}</div>
-                    <div class="order-tracker-row" style="margin-top: 5px;">
-                        <span class="order-time"><i class="fa-solid fa-clock"></i> ${new Date(order.created_at).toLocaleString()}</span>
-                        <span class="order-time" style="font-weight: 500; color: #a855f7;">Session: ${escapeHtml(order.customer_thread_id)}</span>
-                    </div>
-                    ${noteHtml}
-                    ${actionBtns ? `<div class="hitl-actions" style="margin-top: 8px;">${actionBtns}</div>` : ''}
-                `;
-                ordersList.appendChild(card);
-            });
-        }
-
-        // Render Manager HITL Queue
-        const pendingOrders = orders ? orders.filter(o => o.status === 'PENDING_APPROVAL') : [];
-        pendingCount.textContent = `${pendingOrders.length} Pending`;
-
-        // Update mobile pending approvals badge count
-        const mobileBadge = document.getElementById('mobilePendingBadge');
-        if (mobileBadge) {
-            mobileBadge.textContent = pendingOrders.length;
-            mobileBadge.style.display = pendingOrders.length > 0 ? 'inline-flex' : 'none';
-        }
-
-        hitlQueue.innerHTML = '';
-        if (pendingOrders.length === 0) {
-            hitlQueue.innerHTML = `
-                <div class="no-pending">
-                    <i class="fa-solid fa-check-circle" style="color: var(--success); opacity: 0.8;"></i>
-                    <p>No orders pending manager approval at this moment.</p>
-                </div>
-            `;
-        } else {
-            pendingOrders.forEach(order => {
-                const card = document.createElement('div');
-                card.className = 'hitl-card';
-
-                // Add checkboxes next to items for partial approvals!
-                const listItems = order.items.map(i => `
-                    <li style="display: flex; align-items: center; gap: 8px; margin-bottom: 4px;">
-                        <input type="checkbox" class="hitl-item-check-${order.order_id}" value="${escapeHtml(i.name)}" checked style="cursor: pointer; width: 16px; height: 16px; accent-color: var(--primary);">
-                        <span>${escapeHtml(i.name)} <strong>x${i.qty}</strong></span>
-                    </li>
-                `).join('');
-
-                const pendingTotal = typeof order.total_price === 'number' ? `<span class="order-total">${formatPrice(order.total_price)}</span>` : '';
-                card.innerHTML = `
-                    <div class="hitl-card-header">
-                        <span class="order-title">Approval Request: Order #${order.order_id} ${pendingTotal}</span>
-                        <span class="badge badge-pending">Pending Approval</span>
-                    </div>
-                    <p style="font-size: 0.85rem; color: var(--text-muted); margin-bottom: 8px;">Session Context: <strong>${escapeHtml(order.customer_thread_id)}</strong></p>
-                    <ul class="hitl-items-list" style="list-style: none; padding-left: 0; margin-bottom: 10px;">
-                        ${listItems}
-                    </ul>
-                    <input type="text" class="hitl-note-input" id="note-${order.order_id}" placeholder="Optional manager note (e.g. 'extra chili sauce added')...">
-                    <div class="hitl-actions">
-                        <button class="btn btn-danger" onclick="submitDecision(${order.order_id}, 'reject')">
-                            <i class="fa-solid fa-times"></i> Reject All
-                        </button>
-                        <button class="btn btn-success" style="background: var(--success); color:#fff;" onclick="approveOrderDecision(${order.order_id})">
-                            <i class="fa-solid fa-check"></i> Process Approval
-                        </button>
-                    </div>
-                `;
-                hitlQueue.appendChild(card);
-            });
-        }
-
-    } catch (err) {
-        console.error("Error refreshing orders:", err);
+function renderAuthBar() {
+    const area = document.getElementById('authArea');
+    if (currentUser) {
+        area.innerHTML = `
+            <span class="role-pill"><i class="fa-solid fa-user-check"></i> ${escapeHtml(currentUser.username)} (${escapeHtml(currentUser.role)})</span>
+            <button class="btn btn-small" onclick="doLogout()"><i class="fa-solid fa-right-from-bracket"></i> Logout</button>
+        `;
+    } else {
+        area.innerHTML = `<button id="openLoginBtn" class="btn btn-primary btn-small" onclick="document.getElementById('loginModal').style.display='flex'"><i class="fa-solid fa-lock"></i> Staff Login</button>`;
     }
 }
 
-// Get Badge Markup based on status
-function getStatusBadge(status) {
-    switch (status.toUpperCase()) {
-        case 'DRAFT': return `<span class="badge badge-draft">Draft</span>`;
-        case 'PENDING_APPROVAL': return `<span class="badge badge-pending">Pending</span>`;
-        case 'APPROVED': return `<span class="badge badge-approved">Approved (cooking)</span>`;
-        case 'REJECTED': return `<span class="badge badge-rejected">Rejected</span>`;
-        case 'CANCELLED': return `<span class="badge badge-rejected" style="background: rgba(239, 68, 68, 0.1); border-color: rgba(239, 68, 68, 0.4); color: var(--danger)">Cancelled</span>`;
-        case 'DELIVERED': return `<span class="badge badge-delivered">Delivered</span>`;
-        default: return `<span class="badge badge-draft">${status}</span>`;
+async function doLogin() {
+    const username = document.getElementById('loginUsername').value.trim();
+    const password = document.getElementById('loginPassword').value;
+    const errEl = document.getElementById('loginError');
+    errEl.style.display = 'none';
+    const { ok, data } = await apiFetch('/auth/login', {
+        method: 'POST',
+        body: JSON.stringify({ username, password }),
+    });
+    if (!ok) {
+        errEl.textContent = data.detail || 'Login failed.';
+        errEl.style.display = 'block';
+        return;
+    }
+    authToken = data.token;
+    localStorage.setItem('aas_staff_token', authToken);
+    currentUser = data.user;
+    document.getElementById('loginModal').style.display = 'none';
+    document.getElementById('loginPassword').value = '';
+    showToast(`Signed in as ${currentUser.username} (${currentUser.role})`);
+    renderAuthBar();
+    document.getElementById('staffInventoryTools').style.display = ['ADMIN', 'MANAGER'].includes(currentUser.role) ? 'block' : 'none';
+    refreshAllStaffViews();
+}
+
+async function doLogout() {
+    await apiFetch('/auth/logout', { method: 'POST' });
+    authToken = null;
+    currentUser = null;
+    localStorage.removeItem('aas_staff_token');
+    renderAuthBar();
+    document.getElementById('staffInventoryTools').style.display = 'none';
+    showToast('Signed out.');
+}
+
+function refreshAllStaffViews() {
+    if (!currentUser) return;
+    refreshMenu();
+    loadTables();
+    refreshOrders();
+    loadKitchen();
+    if (['MANAGER', 'ADMIN'].includes(currentUser.role)) {
+        loadAnalytics();
+        loadApprovals();
+        loadComplaints();
+        loadPayments();
+        loadAdminData();
     }
 }
 
-// Send Customer Message
-let isSending = false;
+// ==================== CUSTOMER CHAT ====================
+function applyQuickPrompt(text) {
+    userInput.value = text;
+    userInput.focus();
+}
+
+function appendMessage(sender, htmlOrText) {
+    const isBot = sender === 'bot';
+    const div = document.createElement('div');
+    div.className = `message ${isBot ? 'bot-message' : 'user-message'}`;
+    div.innerHTML = `
+        <div class="msg-avatar">${isBot ? '<i class="fa-solid fa-robot"></i>' : '<i class="fa-solid fa-user"></i>'}</div>
+        <div class="msg-content-wrapper">
+            <div class="msg-sender">${isBot ? 'AAS Restaurant' : 'Customer'}</div>
+            <div class="msg-text">${isBot ? htmlOrText : escapeHtml(htmlOrText)}</div>
+        </div>
+    `;
+    chatArea.appendChild(div);
+    chatArea.scrollTop = chatArea.scrollHeight;
+}
+
+async function loadThreadHistory(threadId) {
+    const welcome = `Welcome! Active session: <strong>${escapeHtml(threadId)}</strong>. I support English, Hindi, Hinglish, typo matching, dine-in tables, sandbox payments, and food-safety escalation.`;
+    const { ok, data } = await apiFetch(`/history/${encodeURIComponent(threadId)}`);
+    chatArea.innerHTML = '';
+    appendMessage('bot', welcome);
+    if (ok && Array.isArray(data.messages)) {
+        data.messages.forEach(m => appendMessage(m.sender, m.sender === 'bot' ? formatBotMarkdown(m.text) : m.text));
+    }
+}
+
 async function sendMessage() {
     if (isSending) return;
     const text = userInput.value.trim();
     if (!text) return;
-
     isSending = true;
     sendBtn.disabled = true;
     userInput.disabled = true;
-
-    // Add user bubble
     appendMessage('user', text);
     userInput.value = '';
 
-    // Add bot typing indicator
-    const typingId = appendTypingIndicator();
+    const typingId = 'typing_' + Date.now();
+    const tDiv = document.createElement('div');
+    tDiv.id = typingId;
+    tDiv.className = 'message bot-message';
+    tDiv.innerHTML = `<div class="msg-avatar"><i class="fa-solid fa-robot"></i></div><div class="msg-content-wrapper"><div class="msg-text"><div class="typing-indicator"><div class="typing-dot"></div><div class="typing-dot"></div><div class="typing-dot"></div></div></div></div>`;
+    chatArea.appendChild(tDiv);
     chatArea.scrollTop = chatArea.scrollHeight;
 
     try {
-        const response = await fetch('/chat', {
+        const { ok, data } = await apiFetch('/chat', {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-                thread_id: currentThreadId,
-                message: text
-            })
+            body: JSON.stringify({ thread_id: currentThreadId, message: text }),
         });
-
-        const data = await response.json();
-        removeTypingIndicator(typingId);
-
-        if (!response.ok) {
-            appendMessage('bot', `❌ Error: ${escapeHtml(data.detail || 'Failed to process your request.')}`);
+        document.getElementById(typingId)?.remove();
+        if (!ok) {
+            appendMessage('bot', `❌ ${escapeHtml(data.detail || 'Error communicating with backend.')}`);
             return;
         }
-
-        // Add bot bubble
-        appendMessage('bot', formatBotMarkdown(data.response || "I couldn't process that. Please try again."));
-
-        // Check if manager is required
+        appendMessage('bot', formatBotMarkdown(data.response || ''));
         if (data.requires_manager) {
-            appendMessage('bot', `<i class="fa-solid fa-circle-exclamation" style="color: var(--warning);"></i> <strong>System Alert:</strong> Your Order #${data.order_id} has been submitted for manager approval. Please wait for the manager to review the stock levels.`);
+            appendMessage('bot', `<strong>⚠️ System Alert:</strong> Order #${data.order_id} submitted for Manager HITL approval.`);
         }
-
-        // Refresh UI
         refreshMenu();
-        refreshOrders();
-        if (isVisualizerOpen) renderDiagram();
-
-    } catch (err) {
-        removeTypingIndicator(typingId);
-        appendMessage('bot', "❌ Error: Failed to communicate with the restaurant backend.");
-        console.error(err);
+        refreshCustomerOrders();
+        loadTables();
+        if (currentUser) refreshAllStaffViews();
+    } catch (e) {
+        document.getElementById(typingId)?.remove();
+        appendMessage('bot', '❌ Network error.');
     } finally {
         isSending = false;
         sendBtn.disabled = false;
@@ -399,299 +269,506 @@ async function sendMessage() {
     }
 }
 
-// Resolve and submit manager approval (supporting partial approvals!)
-async function approveOrderDecision(orderId) {
-    const noteInput = document.getElementById(`note-${orderId}`);
-    const note = noteInput ? noteInput.value.trim() : '';
+async function refreshCustomerOrders() {
+    const el = document.getElementById('customerOrdersList');
+    const { ok, data } = await apiFetch(`/my-orders/${encodeURIComponent(currentThreadId)}`);
+    if (!ok || !data.orders || data.orders.length === 0) {
+        el.innerHTML = '<div style="font-size:0.75rem;color:var(--text-muted);">No orders in this session yet.</div>';
+        return;
+    }
+    el.innerHTML = data.orders.map(o => `
+        <div class="mini-order-item">
+            <div>
+                <strong>#${o.order_id}</strong> ${statusBadge(o.status)} ${statusBadge(o.payment_status)}
+                <div style="color:var(--text-muted);font-size:0.72rem;">${o.items.map(i => `${escapeHtml(i.name)} x${i.qty}`).join(', ')} • <strong>${money(o.final_total || o.total_price)}</strong>${o.table_number ? ` • Table ${escapeHtml(o.table_number)}` : ''}</div>
+            </div>
+            <div style="display:flex;gap:4px;">
+                ${o.payment_status !== 'PAID' && !['CANCELLED', 'REJECTED'].includes(o.status) ? `<button class="btn btn-success btn-small" onclick="sandboxPay(${o.order_id})">Pay (Sandbox)</button>` : ''}
+                ${!['CANCELLED', 'COMPLETED', 'DELIVERED', 'SERVED', 'REJECTED'].includes(o.status) ? `<button class="btn btn-danger btn-small" onclick="customerCancel(${o.order_id})">Cancel</button>` : ''}
+            </div>
+        </div>
+    `).join('');
+}
 
-    // Retrieve checked items
-    const checkboxes = document.querySelectorAll(`.hitl-item-check-${orderId}`);
-    const approvedItems = [];
-    const allItemsCount = checkboxes.length;
-
-    checkboxes.forEach(cb => {
-        if (cb.checked) approvedItems.push(cb.value);
+async function sandboxPay(orderId) {
+    if (!confirm(`Simulate a SANDBOX payment (NOT real money) for Order #${orderId}?`)) return;
+    const { ok, data } = await apiFetch('/payments/sandbox', {
+        method: 'POST',
+        body: JSON.stringify({ order_id: orderId, thread_id: currentThreadId, method: 'SANDBOX_UPI', simulate_outcome: 'SUCCESS', idempotency_key: `ui_${orderId}_${Date.now()}` }),
     });
+    showToast(data.message || data.detail || 'Payment attempted', !ok);
+    refreshCustomerOrders();
+    if (currentUser && ['MANAGER', 'ADMIN'].includes(currentUser.role)) loadPayments();
+}
 
-    if (approvedItems.length === 0) {
-        alert("Cannot approve with 0 items! Please click 'Reject All' instead.");
+async function customerCancel(orderId) {
+    if (!confirm(`Cancel Order #${orderId}?`)) return;
+    const { ok, data } = await apiFetch('/cancel', {
+        method: 'POST',
+        body: JSON.stringify({ order_id: orderId, thread_id: currentThreadId, reason: 'Customer cancelled via UI' }),
+    });
+    showToast(data.message || data.detail || 'Done', !ok);
+    refreshCustomerOrders();
+    refreshMenu();
+    if (currentUser) refreshAllStaffViews();
+}
+
+// ==================== MENU & INVENTORY ====================
+async function refreshMenu() {
+    const tbody = document.getElementById('inventoryBody');
+    const { ok, data } = await apiFetch('/menu?include_inactive=true');
+    if (!ok) return;
+    const isMgr = currentUser && ['MANAGER', 'ADMIN'].includes(currentUser.role);
+    tbody.innerHTML = (data.menu || []).map(item => {
+        const stockBadge = item.is_quarantined
+            ? '<span class="badge badge-danger">QUARANTINED</span>'
+            : (item.available_qty > item.reorder_level
+                ? `<span class="badge badge-ok">${item.available_qty} In Stock</span>`
+                : (item.available_qty > 0 ? `<span class="badge badge-warn">${item.available_qty} Low</span>` : '<span class="badge badge-danger">Out</span>'));
+        const actions = isMgr
+            ? `<button class="btn btn-small ${item.is_quarantined ? 'btn-success' : 'btn-danger'}" onclick="toggleQuarantine(${item.item_id}, ${!item.is_quarantined})">${item.is_quarantined ? 'Release' : 'Quarantine'}</button>
+               <button class="btn btn-small btn-warning" onclick="recordWastePrompt(${item.item_id}, '${escapeHtml(item.name).replace(/'/g, '')}')">Waste</button>`
+            : '<span style="color:var(--text-muted);font-size:0.72rem;">View</span>';
+        return `
+            <tr>
+                <td><strong>${escapeHtml(item.name)}</strong><div style="font-size:0.7rem;color:var(--text-muted);">${escapeHtml(item.description || '')}</div></td>
+                <td>${escapeHtml(item.category || 'Main')}</td>
+                <td>${money(item.price)}<div style="font-size:0.68rem;color:var(--text-muted);">Cost: ${money(item.cost_price || 0)}</div></td>
+                <td>${stockBadge}</td>
+                <td>${item.is_active ? 'Active' : 'Inactive'}</td>
+                <td>${actions}</td>
+            </tr>
+        `;
+    }).join('');
+
+    if (currentUser) {
+        const tx = await apiFetch('/inventory/transactions?limit=25');
+        const list = document.getElementById('inventoryTxList');
+        if (tx.ok && list) {
+            list.innerHTML = (tx.data.transactions || []).map(t => `
+                <div class="compact-row">
+                    <span><strong>${escapeHtml(t.tx_type)}</strong> • ${escapeHtml(t.item_name)} (${t.change_qty >= 0 ? '+' : ''}${t.change_qty} → ${t.balance_after})</span>
+                    <span style="color:var(--text-muted);">${escapeHtml(t.reason || '')} • ${escapeHtml(t.actor)}</span>
+                </div>
+            `).join('') || '<div class="empty-state">No inventory movements yet.</div>';
+        }
+    }
+}
+
+async function addMenuItemUI() {
+    const body = {
+        name: document.getElementById('newItemName').value.trim(),
+        category: document.getElementById('newItemCat').value.trim() || 'Main',
+        price: Number(document.getElementById('newItemPrice').value),
+        cost_price: Number(document.getElementById('newItemCost').value || 0),
+        available_qty: Number(document.getElementById('newItemQty').value || 0),
+    };
+    const { ok, data } = await apiFetch('/menu', { method: 'POST', body: JSON.stringify(body) });
+    showToast(data.message || data.detail || 'Done', !ok);
+    if (ok) {
+        document.getElementById('newItemName').value = '';
+        refreshMenu();
+    }
+}
+
+async function toggleQuarantine(itemId, q) {
+    const reason = prompt(`Reason to ${q ? 'quarantine (stop serving)' : 'release'} item #${itemId}?`, q ? 'Food safety inspection' : 'Inspection cleared');
+    if (!reason) return;
+    const { ok, data } = await apiFetch(`/menu/${itemId}/quarantine`, { method: 'POST', body: JSON.stringify({ quarantined: q, reason }) });
+    showToast(data.message || data.detail, !ok);
+    refreshMenu();
+}
+
+async function recordWastePrompt(itemId, name) {
+    const qty = Number(prompt(`Waste quantity for ${name}?`, '1'));
+    if (!qty || qty <= 0) return;
+    const reason = prompt('Reason (spoiled/burnt/dropped)?', 'Spoiled');
+    if (!reason) return;
+    const { ok, data } = await apiFetch('/inventory/waste', { method: 'POST', body: JSON.stringify({ item_id: itemId, qty, reason, deduct_from_stock: true }) });
+    showToast(data.message || data.detail, !ok);
+    refreshMenu();
+}
+
+// ==================== ANALYTICS ====================
+async function loadAnalytics() {
+    const el = document.getElementById('analyticsContainer');
+    const { ok, data } = await apiFetch('/analytics');
+    if (!ok) {
+        el.innerHTML = `<div class="empty-state">${escapeHtml(data.detail || 'Manager/Admin login required.')}</div>`;
+        return;
+    }
+    el.innerHTML = `
+        <div class="metric-card"><div class="metric-label">Today Revenue</div><div class="metric-value green">${money(data.today_revenue)}</div></div>
+        <div class="metric-card"><div class="metric-label">Net Verified Revenue</div><div class="metric-value green">${money(data.net_revenue)}</div></div>
+        <div class="metric-card"><div class="metric-label">Est. Gross Profit</div><div class="metric-value green">${money(data.estimated_profit)}</div></div>
+        <div class="metric-card"><div class="metric-label">Tax Collected</div><div class="metric-value">${money(data.tax_collected)}</div></div>
+        <div class="metric-card"><div class="metric-label">Refunds</div><div class="metric-value red">${money(data.refund_amount)}</div></div>
+        <div class="metric-card"><div class="metric-label">Outstanding Unpaid</div><div class="metric-value amber">${money(data.outstanding_payment_amount)}</div></div>
+        <div class="metric-card"><div class="metric-label">Food Cost %</div><div class="metric-value">${data.food_cost_percent}%</div></div>
+        <div class="metric-card"><div class="metric-label">Paid Orders</div><div class="metric-value">${data.paid_orders}</div></div>
+        <div class="metric-card"><div class="metric-label">Pending Orders</div><div class="metric-value amber">${data.pending_orders}</div></div>
+        <div class="metric-card"><div class="metric-label">Cancelled Orders</div><div class="metric-value red">${data.cancelled_orders}</div></div>
+        <div class="metric-card"><div class="metric-label">Food Waste Units</div><div class="metric-value amber">${data.food_waste_units}</div></div>
+        <div class="metric-card"><div class="metric-label">Open Safety Incidents</div><div class="metric-value ${data.open_food_safety_incidents > 0 ? 'red' : 'green'}">${data.open_food_safety_incidents}</div></div>
+    `;
+    if (data.suspicious_alerts && data.suspicious_alerts.length) {
+        el.innerHTML += `<div style="grid-column:1/-1;" class="op-card critical"><strong>🚨 Alerts</strong>${data.suspicious_alerts.map(a => `<div>${statusBadge(a.severity)} ${escapeHtml(a.message)}</div>`).join('')}</div>`;
+    }
+    if (data.best_sellers && data.best_sellers.length) {
+        el.innerHTML += `<div style="grid-column:1/-1;" class="op-card"><strong>🏆 Best Sellers</strong>${data.best_sellers.map(b => `<div class="compact-row"><span>${escapeHtml(b.item_name)}</span><span>${b.total_qty} sold (${money(b.sales)})</span></div>`).join('')}</div>`;
+    }
+}
+
+// ==================== APPROVALS (HITL) ====================
+async function loadApprovals() {
+    const queue = document.getElementById('hitlQueue');
+    const hist = document.getElementById('allApprovalsList');
+    const badge = document.getElementById('tabPendingBadge');
+    const [ordRes, appRes] = await Promise.all([apiFetch('/orders'), apiFetch('/approvals?status=ALL')]);
+    if (!ordRes.ok || !appRes.ok) {
+        queue.innerHTML = `<div class="empty-state">${escapeHtml((appRes.data && appRes.data.detail) || 'Manager/Admin login required.')}</div>`;
         return;
     }
 
-    try {
-        let response, data;
+    const pendingOrders = (ordRes.data.orders || []).filter(o => o.status === 'PENDING_APPROVAL');
+    const nonOrderApprovals = (appRes.data.approvals || []).filter(a => a.status === 'PENDING' && a.action_type !== 'ORDER_APPROVAL');
+    badge.textContent = pendingOrders.length + nonOrderApprovals.length;
 
-        if (approvedItems.length === allItemsCount) {
-            // Full approval
-            response = await fetch('/approve', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({
-                    order_id: orderId,
-                    decision: 'approve',
-                    note: note
-                })
-            });
-            data = await response.json();
-        } else {
-            // Partial approval
-            response = await fetch('/partial-approve', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({
-                    order_id: orderId,
-                    approved_items: approvedItems,
-                    note: note
-                })
-            });
-            data = await response.json();
-        }
-
-        if (!response.ok) {
-            alert(`Approval failed: ${data.detail || 'Unknown error'}`);
-            appendMessage('bot', `❌ <strong>Approval failed for Order #${orderId}:</strong> ${escapeHtml(data.detail || 'Unknown error')}`);
-            refreshMenu();
-            refreshOrders();
-            return;
-        }
-
-        // Post results back to conversational context
-        appendMessage('bot', `📢 <strong>Manager Decision on Order #${orderId}:</strong> APPROVED. ${formatBotMarkdown(data.message || data.result)}`);
-
-        // Refresh UI
-        refreshMenu();
-        refreshOrders();
-        if (isVisualizerOpen) renderDiagram();
-    } catch (err) {
-        alert("Error during approval execution.");
-        console.error(err);
-    }
-}
-
-// Submit Manager HITL Decision (Reject)
-async function submitDecision(orderId, decision) {
-    const noteInput = document.getElementById(`note-${orderId}`);
-    const note = noteInput ? noteInput.value.trim() : '';
-
-    try {
-        const response = await fetch('/approve', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-                order_id: orderId,
-                decision: decision,
-                note: note
-            })
-        });
-        const data = await response.json();
-
-        if (!response.ok) {
-            alert(`Reject failed: ${data.detail || 'Unknown error'}`);
-            appendMessage('bot', `❌ <strong>Decision failed for Order #${orderId}:</strong> ${escapeHtml(data.detail || 'Unknown error')}`);
-            refreshMenu();
-            refreshOrders();
-            return;
-        }
-
-        // Post decision results back in client chat to simulate system updates
-        appendMessage('bot', `📢 <strong>Manager Decision on Order #${orderId}:</strong> ${escapeHtml(decision.toUpperCase())}. Details: ${formatBotMarkdown(data.result)}`);
-
-        // Refresh UI
-        refreshMenu();
-        refreshOrders();
-        if (isVisualizerOpen) renderDiagram();
-    } catch (err) {
-        alert("Error rejecting order.");
-        console.error(err);
-    }
-}
-
-// Cancel Order & Restore stock
-async function cancelOrder(orderId) {
-    if (!confirm(`Are you sure you want to cancel Order #${orderId}? Stock will be restored.`)) return;
-
-    try {
-        const response = await fetch('/cancel', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ order_id: orderId })
-        });
-        const data = await response.json();
-
-        if (!response.ok) {
-            alert(`Cancel failed: ${data.detail || 'Unknown error'}`);
-            return;
-        }
-
-        appendMessage('bot', `🚫 <strong>Order #${orderId} Cancelled!</strong> ${escapeHtml(data.message)}`);
-
-        refreshMenu();
-        refreshOrders();
-        if (isVisualizerOpen) renderDiagram();
-    } catch (err) {
-        alert("Error cancelling order.");
-        console.error(err);
-    }
-}
-
-// Deliver an Approved Order
-async function deliverOrder(orderId) {
-    try {
-        const response = await fetch('/deliver', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ order_id: orderId })
-        });
-        const data = await response.json();
-
-        if (!response.ok) {
-            alert(`Deliver failed: ${data.detail || 'Unknown error'}`);
-            return;
-        }
-
-        appendMessage('bot', `📦 <strong>${escapeHtml(data.message || `Order #${orderId} Delivered!`)}</strong> Hope the customer enjoys their hot meal.`);
-
-        refreshOrders();
-        if (isVisualizerOpen) renderDiagram();
-    } catch (err) {
-        alert("Error delivering order.");
-        console.error(err);
-    }
-}
-
-// Reset Database and UI
-async function resetSystem() {
-    if (!confirm("Are you sure you want to reset the database menu stock and all order states?")) return;
-
-    try {
-        const response = await fetch('/reset', { method: 'POST' });
-        const data = await response.json();
-
-        if (!response.ok) {
-            alert(`Reset failed: ${data.detail || 'Unknown error'}`);
-            return;
-        }
-
-        chatArea.innerHTML = `
-            <div class="message bot-message">
-                <div class="msg-avatar"><i class="fa-solid fa-robot"></i></div>
-                <div class="msg-content-wrapper">
-                    <div class="msg-sender">AAS Restaurant</div>
-                    <div class="msg-text">Database reset and seeded successfully! All stocks are restored and orders cleared. Ready for a fresh scenario!</div>
+    let html = '';
+    pendingOrders.forEach(o => {
+        const itemsHtml = o.items.map(i => `
+            <label style="display:flex;align-items:center;gap:6px;font-size:0.82rem;">
+                <input type="checkbox" class="hitl-check-${o.order_id}" value="${escapeHtml(i.name)}" checked>
+                ${escapeHtml(i.name)} x${i.qty}
+            </label>
+        `).join('');
+        html += `
+            <div class="op-card pending">
+                <div class="op-card-header">
+                    <strong>Order #${o.order_id} • ${money(o.final_total)} (${escapeHtml(o.order_type)}${o.table_number ? ` ${escapeHtml(o.table_number)}` : ''})</strong>
+                    ${statusBadge('PENDING_APPROVAL')}
+                </div>
+                <div style="font-size:0.78rem;color:var(--text-muted);">Session: ${escapeHtml(o.customer_thread_id)} | Subtotal: ${money(o.subtotal)} + Tax: ${money(o.tax_amount)}</div>
+                ${itemsHtml}
+                <input class="note-input" id="note-${o.order_id}" placeholder="Manager remarks...">
+                <div class="op-actions">
+                    <button class="btn btn-danger btn-small" onclick="decideOrder(${o.order_id}, 'reject')">Reject All</button>
+                    <button class="btn btn-success btn-small" onclick="approveOrderWithSelection(${o.order_id})">Approve Selected</button>
                 </div>
             </div>
         `;
+    });
 
-        refreshMenu();
-        refreshOrders();
-        if (isVisualizerOpen) renderDiagram();
-    } catch (err) {
-        alert("Error resetting database.");
-        console.error(err);
+    nonOrderApprovals.forEach(a => {
+        html += `
+            <div class="op-card ${a.risk_level === 'CRITICAL' ? 'critical' : 'pending'}">
+                <div class="op-card-header">
+                    <strong>#${a.approval_id} ${escapeHtml(a.action_type)} (${escapeHtml(a.entity_type)} #${a.entity_id})</strong>
+                    ${statusBadge(a.risk_level)}
+                </div>
+                <div style="font-size:0.8rem;">${escapeHtml(a.reason)}</div>
+                <div style="font-size:0.76rem;color:var(--info);">AI Recommendation: ${escapeHtml(a.ai_recommendation)}</div>
+                <input class="note-input" id="gen-note-${a.approval_id}" placeholder="Manager remarks...">
+                <div class="op-actions">
+                    <button class="btn btn-danger btn-small" onclick="decideGeneric(${a.approval_id}, 'reject')">Reject</button>
+                    <button class="btn btn-success btn-small" onclick="decideGeneric(${a.approval_id}, 'approve')">Approve</button>
+                </div>
+            </div>
+        `;
+    });
+
+    queue.innerHTML = html || '<div class="empty-state">No pending manager approvals.</div>';
+    hist.innerHTML = (appRes.data.approvals || []).slice(0, 20).map(a => `
+        <div class="compact-row">
+            <span><strong>#${a.approval_id}</strong> ${escapeHtml(a.action_type)} (${escapeHtml(a.entity_type)} #${a.entity_id})</span>
+            <span>${statusBadge(a.status)} ${escapeHtml(a.decided_by || '')}</span>
+        </div>
+    `).join('');
+}
+
+async function approveOrderWithSelection(orderId) {
+    const boxes = document.querySelectorAll(`.hitl-check-${orderId}`);
+    const checked = [];
+    boxes.forEach(b => { if (b.checked) checked.push(b.value); });
+    if (checked.length === 0) return showToast('Select at least 1 item or click Reject All', true);
+    const note = (document.getElementById(`note-${orderId}`)?.value || '').trim();
+    const url = checked.length === boxes.length ? '/approve' : '/partial-approve';
+    const body = checked.length === boxes.length
+        ? { order_id: orderId, decision: 'approve', note }
+        : { order_id: orderId, approved_items: checked, note };
+    const { ok, data } = await apiFetch(url, { method: 'POST', body: JSON.stringify(body) });
+    showToast(ok ? `Order #${orderId} approved!` : (data.detail || 'Approval failed'), !ok);
+    refreshAllStaffViews();
+    refreshCustomerOrders();
+}
+
+async function decideOrder(orderId, decision) {
+    const note = (document.getElementById(`note-${orderId}`)?.value || '').trim();
+    const { ok, data } = await apiFetch('/approve', { method: 'POST', body: JSON.stringify({ order_id: orderId, decision, note }) });
+    showToast(ok ? `Order #${orderId} ${decision}ed` : (data.detail || 'Failed'), !ok);
+    refreshAllStaffViews();
+    refreshCustomerOrders();
+}
+
+async function decideGeneric(approvalId, decision) {
+    const remarks = (document.getElementById(`gen-note-${approvalId}`)?.value || '').trim();
+    const { ok, data } = await apiFetch(`/approvals/${approvalId}/decide`, { method: 'POST', body: JSON.stringify({ decision, remarks }) });
+    showToast(data.message || data.detail, !ok);
+    refreshAllStaffViews();
+}
+
+// ==================== ORDERS & KDS ====================
+async function refreshOrders() {
+    const el = document.getElementById('ordersList');
+    const { ok, data } = await apiFetch('/orders');
+    if (!ok) {
+        el.innerHTML = `<div class="empty-state">${escapeHtml(data.detail || 'Staff login required.')}</div>`;
+        return;
+    }
+    el.innerHTML = (data.orders || []).map(o => `
+        <div class="op-card">
+            <div class="op-card-header">
+                <strong>Order #${o.order_id} • ${money(o.final_total)} ${o.table_number ? `(Table ${escapeHtml(o.table_number)})` : `(${escapeHtml(o.order_type)})`}</strong>
+                <div>${statusBadge(o.status)} ${statusBadge(o.payment_status)}</div>
+            </div>
+            <div style="font-size:0.8rem;">${o.items.map(i => `${escapeHtml(i.name)} x${i.qty}`).join(', ')}</div>
+            <div style="font-size:0.72rem;color:var(--text-muted);">Session: ${escapeHtml(o.customer_thread_id)} | Subtotal: ${money(o.subtotal)} | Tax: ${money(o.tax_amount)} | Disc: ${money(o.discount_amount)}${o.delay_minutes ? ` | Est Delay: ${o.delay_minutes}m` : ''}</div>
+            ${o.manager_note ? `<div style="font-size:0.75rem;color:var(--warning);">Note: ${escapeHtml(o.manager_note)}</div>` : ''}
+            <div class="op-actions">
+                ${['APPROVED', 'READY'].includes(o.status) ? `<button class="btn btn-success btn-small" onclick="kitchenMove(${o.order_id}, 'DELIVERED')">Mark Delivered</button>` : ''}
+                ${['PENDING_APPROVAL', 'APPROVED', 'ACCEPTED', 'PREPARING', 'READY', 'CANCEL_REQUESTED'].includes(o.status) ? `<button class="btn btn-danger btn-small" onclick="staffCancel(${o.order_id})">Cancel</button>` : ''}
+            </div>
+        </div>
+    `).join('') || '<div class="empty-state">No orders yet.</div>';
+}
+
+async function staffCancel(orderId) {
+    const reason = prompt(`Reason to cancel Order #${orderId}?`, 'Manager cancelled');
+    if (reason === null) return;
+    const { ok, data } = await apiFetch('/cancel', { method: 'POST', body: JSON.stringify({ order_id: orderId, reason }) });
+    showToast(data.message || data.detail, !ok);
+    refreshAllStaffViews();
+    refreshCustomerOrders();
+}
+
+async function loadKitchen() {
+    const el = document.getElementById('kitchenOrdersList');
+    const ingEl = document.getElementById('ingredientsList');
+    const [kRes, iRes] = await Promise.all([apiFetch('/kitchen/orders'), apiFetch('/ingredients')]);
+    if (!kRes.ok) {
+        el.innerHTML = `<div class="empty-state">${escapeHtml(kRes.data.detail || 'Kitchen login required.')}</div>`;
+        return;
+    }
+    el.innerHTML = (kRes.data.orders || []).map(o => `
+        <div class="op-card">
+            <div class="op-card-header">
+                <strong>Order #${o.order_id} (${escapeHtml(o.order_type)}${o.table_number ? ` ${escapeHtml(o.table_number)}` : ''})</strong>
+                ${statusBadge(o.status)}
+            </div>
+            <div style="font-size:0.84rem;">${o.items.map(i => `${escapeHtml(i.name)} <strong>x${i.qty}</strong>`).join(' • ')}</div>
+            <div class="op-actions">
+                ${['APPROVED', 'CONFIRMED'].includes(o.status) ? `<button class="btn btn-info btn-small" onclick="kitchenMove(${o.order_id}, 'ACCEPTED')">Accept</button>` : ''}
+                ${['APPROVED', 'CONFIRMED', 'ACCEPTED'].includes(o.status) ? `<button class="btn btn-warning btn-small" onclick="kitchenMove(${o.order_id}, 'PREPARING')">Start Cooking</button>` : ''}
+                ${o.status === 'PREPARING' ? `<button class="btn btn-success btn-small" onclick="kitchenMove(${o.order_id}, 'READY')">Mark Ready</button>` : ''}
+                ${o.status === 'READY' ? `<button class="btn btn-success btn-small" onclick="kitchenMove(${o.order_id}, 'SERVED')">Mark Served</button>` : ''}
+                ${['SERVED', 'DELIVERED'].includes(o.status) ? `<button class="btn btn-primary btn-small" onclick="kitchenMove(${o.order_id}, 'COMPLETED')">Complete</button>` : ''}
+                <button class="btn btn-small" onclick="reportDelay(${o.order_id})">Delay</button>
+            </div>
+        </div>
+    `).join('') || '<div class="empty-state">Kitchen queue is clear.</div>';
+
+    if (iRes.ok) {
+        ingEl.innerHTML = (iRes.data.ingredients || []).map(ing => `
+            <div class="compact-row">
+                <span>${escapeHtml(ing.name)} (${ing.qty_on_hand} ${escapeHtml(ing.unit)})</span>
+                <button class="btn btn-small ${ing.is_available ? 'btn-danger' : 'btn-success'}" onclick="toggleIng(${ing.ingredient_id}, ${!ing.is_available})">${ing.is_available ? 'Mark Out' : 'Mark Available'}</button>
+            </div>
+        `).join('');
     }
 }
 
-// Append Chat Bubbles
-function appendMessage(sender, text) {
-    const isBot = sender === 'bot';
-    const msgDiv = document.createElement('div');
-    msgDiv.className = `message ${isBot ? 'bot-message' : 'user-message'}`;
-
-    const avatarHtml = isBot ? '<i class="fa-solid fa-robot"></i>' : '<i class="fa-solid fa-user"></i>';
-    const senderName = isBot ? 'AAS Restaurant' : 'Customer';
-    const safeText = isBot ? text : escapeHtml(text);
-
-    msgDiv.innerHTML = `
-        <div class="msg-avatar">${avatarHtml}</div>
-        <div class="msg-content-wrapper">
-            <div class="msg-sender">${senderName}</div>
-            <div class="msg-text">${safeText}</div>
-        </div>
-    `;
-    chatArea.appendChild(msgDiv);
-    chatArea.scrollTop = chatArea.scrollHeight;
+async function kitchenMove(orderId, status) {
+    const { ok, data } = await apiFetch(`/kitchen/orders/${orderId}/status`, { method: 'POST', body: JSON.stringify({ status }) });
+    showToast(data.message || data.detail, !ok);
+    refreshAllStaffViews();
+    refreshCustomerOrders();
 }
 
-// Append Typing indicator
-function appendTypingIndicator() {
-    const id = 'typing_' + Date.now();
-    const msgDiv = document.createElement('div');
-    msgDiv.className = 'message bot-message';
-    msgDiv.id = id;
+async function reportDelay(orderId) {
+    const mins = Number(prompt('Estimated delay (minutes)?', '15'));
+    if (!mins) return;
+    const reason = prompt('Reason?', 'High kitchen volume') || 'High volume';
+    const { ok, data } = await apiFetch(`/kitchen/orders/${orderId}/delay`, { method: 'POST', body: JSON.stringify({ delay_minutes: mins, reason }) });
+    showToast(data.message || data.detail, !ok);
+    loadKitchen();
+}
 
-    msgDiv.innerHTML = `
-        <div class="msg-avatar"><i class="fa-solid fa-robot"></i></div>
-        <div class="msg-content-wrapper">
-            <div class="msg-sender">AAS Restaurant</div>
-            <div class="msg-text">
-                <div class="typing-indicator">
-                    <div class="typing-dot"></div>
-                    <div class="typing-dot"></div>
-                    <div class="typing-dot"></div>
-                </div>
+async function toggleIng(id, avail) {
+    const reason = avail ? '' : (prompt('Reason unavailable?', 'Out of stock') || 'Out of stock');
+    const { ok, data } = await apiFetch(`/ingredients/${id}/availability`, { method: 'POST', body: JSON.stringify({ is_available: avail, reason }) });
+    showToast(data.message || data.detail, !ok);
+    loadKitchen();
+}
+
+// ==================== COMPLAINTS & FOOD SAFETY ====================
+async function loadComplaints() {
+    const incEl = document.getElementById('foodSafetyList');
+    const compEl = document.getElementById('complaintsList');
+    const [cRes, iRes] = await Promise.all([apiFetch('/complaints'), apiFetch('/food-safety-incidents')]);
+    if (!cRes.ok) {
+        compEl.innerHTML = `<div class="empty-state">${escapeHtml(cRes.data.detail || 'Manager/Admin login required.')}</div>`;
+        return;
+    }
+    incEl.innerHTML = (iRes.data.incidents || []).map(inc => `
+        <div class="op-card critical">
+            <div class="op-card-header">
+                <strong>🚨 Incident #${inc.incident_id}: ${escapeHtml(inc.incident_type)} — ${escapeHtml(inc.item_name)} (x${inc.affected_qty})</strong>
+                ${statusBadge(inc.status)}
             </div>
+            <div style="font-size:0.78rem;">Order #${inc.order_id || 'N/A'} • Quarantined: <strong>${inc.batch_quarantined ? 'YES' : 'NO'}</strong> • ${escapeHtml(inc.action_taken)}</div>
         </div>
-    `;
-    chatArea.appendChild(msgDiv);
-    chatArea.scrollTop = chatArea.scrollHeight;
-    return id;
+    `).join('');
+
+    compEl.innerHTML = (cRes.data.complaints || []).map(c => `
+        <div class="op-card ${c.severity === 'CRITICAL' ? 'critical' : ''}">
+            <div class="op-card-header">
+                <strong>Complaint #${c.complaint_id} (Order #${c.order_id || 'N/A'}) • ${escapeHtml(c.category)}</strong>
+                <div>${statusBadge(c.severity)} ${statusBadge(c.status)}</div>
+            </div>
+            <div style="font-size:0.8rem;">${escapeHtml(c.description)}</div>
+            <div style="font-size:0.74rem;color:var(--text-muted);">Affected: ${escapeHtml(c.affected_item || 'Unspecified')} x${c.affected_qty} (${money(c.affected_amount)}) | Session: ${escapeHtml(c.thread_id)}</div>
+            ${c.status !== 'RESOLVED' && c.status !== 'CLOSED_REJECTED' ? `
+                <div class="op-actions">
+                    <button class="btn btn-warning btn-small" onclick="resolveComp(${c.complaint_id}, 'REPLACEMENT')">Replacement</button>
+                    <button class="btn btn-success btn-small" onclick="resolveComp(${c.complaint_id}, 'PARTIAL_REFUND')">Partial Refund</button>
+                    <button class="btn btn-danger btn-small" onclick="resolveComp(${c.complaint_id}, 'FULL_REFUND')">Full Refund</button>
+                    <button class="btn btn-small" onclick="resolveComp(${c.complaint_id}, 'REJECT')">Reject</button>
+                </div>
+            ` : `<div style="font-size:0.74rem;color:var(--success);">Resolved: ${escapeHtml(c.manager_decision)} by ${escapeHtml(c.resolved_by || '')}</div>`}
+        </div>
+    `).join('') || '<div class="empty-state">No complaints filed.</div>';
 }
 
-function removeTypingIndicator(id) {
-    const el = document.getElementById(id);
-    if (el) el.remove();
+async function resolveComp(id, decision) {
+    const note = prompt(`Resolution note for Complaint #${id} (${decision}):`, `${decision} approved after review`);
+    if (note === null) return;
+    const { ok, data } = await apiFetch(`/complaints/${id}/resolve`, { method: 'POST', body: JSON.stringify({ decision, resolution_note: note }) });
+    showToast(data.message || data.detail, !ok);
+    loadComplaints();
+    loadPayments();
+    loadApprovals();
 }
 
-// Mobile tab switcher logic
-function switchMobileTab(tabName) {
-    // 1. Toggle Active class on nav buttons
-    const navItems = document.querySelectorAll('.nav-item');
-    navItems.forEach(item => item.classList.remove('active'));
+// ==================== PAYMENTS & REFUNDS ====================
+async function loadPayments() {
+    const rEl = document.getElementById('refundsList');
+    const pEl = document.getElementById('paymentsList');
+    const [pRes, rRes] = await Promise.all([apiFetch('/payments'), apiFetch('/refunds')]);
+    if (!pRes.ok) {
+        pEl.innerHTML = `<div class="empty-state">${escapeHtml(pRes.data.detail || 'Manager/Admin login required.')}</div>`;
+        return;
+    }
+    rEl.innerHTML = (rRes.data.refunds || []).map(r => `
+        <div class="op-card ${r.status === 'REFUND_PENDING' ? 'pending' : ''}">
+            <div class="op-card-header">
+                <strong>Refund #${r.refund_id} (Order #${r.order_id}) — ${money(r.amount)}</strong>
+                ${statusBadge(r.status)}
+            </div>
+            <div style="font-size:0.78rem;">${escapeHtml(r.reason)}</div>
+            ${r.status === 'REFUND_PENDING' ? `
+                <div class="op-actions">
+                    <button class="btn btn-danger btn-small" onclick="decideRefund(${r.refund_id}, 'reject')">Reject</button>
+                    <button class="btn btn-success btn-small" onclick="decideRefund(${r.refund_id}, 'approve')">Approve (Sandbox)</button>
+                </div>
+            ` : `<div style="font-size:0.72rem;color:var(--text-muted);">Ref: ${escapeHtml(r.transaction_ref || r.failure_reason || '')}</div>`}
+        </div>
+    `).join('');
 
-    const targetNav = document.getElementById(`nav-${tabName}`);
-    if (targetNav) targetNav.classList.add('active');
+    pEl.innerHTML = (pRes.data.payments || []).map(p => `
+        <div class="compact-row">
+            <span><strong>${escapeHtml(p.transaction_ref)}</strong> • Order #${p.order_id} • ${money(p.amount)} (${escapeHtml(p.provider)})</span>
+            <span style="display:flex;gap:6px;align-items:center;">
+                ${statusBadge(p.status)}
+                ${p.status === 'PAYMENT_PENDING' ? `<button class="btn btn-success btn-small" onclick="reconcilePay(${p.payment_id}, 'PAID')">Mark Paid</button>` : ''}
+            </span>
+        </div>
+    `).join('') || '<div class="empty-state">No payments yet.</div>';
+}
 
-    // 2. DOM selection of layouts
-    const customerPanel = document.querySelector('.customer-panel');
-    const adminPanel = document.querySelector('.admin-panel');
-    const inventorySection = document.querySelector('.inventory-section');
-    const visualizerSection = document.querySelector('.visualizer-section');
-    const managerSection = document.querySelector('.manager-section');
-    const ordersSection = document.querySelector('.orders-section');
+async function decideRefund(id, decision) {
+    const { ok, data } = await apiFetch(`/refunds/${id}/decide`, { method: 'POST', body: JSON.stringify({ decision, remarks: `${decision}d via dashboard` }) });
+    showToast(data.message || data.detail, !ok);
+    loadPayments();
+    loadAnalytics();
+}
 
-    if (!customerPanel || !adminPanel) return;
+async function reconcilePay(id, finalStatus) {
+    const { ok, data } = await apiFetch(`/payments/${id}/reconcile`, { method: 'POST', body: JSON.stringify({ final_status: finalStatus }) });
+    showToast(data.message || data.detail, !ok);
+    loadPayments();
+    loadAnalytics();
+}
 
-    // 3. Reset mobile classes
-    customerPanel.classList.remove('mobile-hide-panel', 'mobile-show-panel');
-    adminPanel.classList.remove('mobile-hide-panel', 'mobile-show-panel');
-    inventorySection.classList.remove('mobile-hide-panel', 'mobile-show-section');
-    visualizerSection.classList.remove('mobile-hide-panel', 'mobile-show-section');
-    managerSection.classList.remove('mobile-hide-panel', 'mobile-show-section');
-    ordersSection.classList.remove('mobile-hide-panel', 'mobile-show-section');
+// ==================== TABLES ====================
+async function loadTables() {
+    const el = document.getElementById('tablesGrid');
+    const { ok, data } = await apiFetch('/tables');
+    if (!ok) return;
+    const isStaff = currentUser && ['STAFF', 'MANAGER', 'ADMIN'].includes(currentUser.role);
+    el.innerHTML = (data.tables || []).map(t => `
+        <div class="table-tile ${t.status.toLowerCase()}">
+            <strong>${escapeHtml(t.table_number)}</strong>
+            <div style="font-size:0.74rem;color:var(--text-muted);">${t.capacity} seats</div>
+            <div>${statusBadge(t.status)}</div>
+            ${t.current_order_id ? `<div style="font-size:0.74rem;">Order #${t.current_order_id}</div>` : ''}
+            ${isStaff && t.status !== 'AVAILABLE' ? `<button class="btn btn-small" onclick="releaseTable('${escapeHtml(t.table_number)}')">Release</button>` : ''}
+        </div>
+    `).join('');
+}
 
-    // 4. Apply visibility tags based on selected mobile tab
-    if (tabName === 'chat') {
-        customerPanel.classList.add('mobile-show-panel');
-        adminPanel.classList.add('mobile-hide-panel');
-    } else {
-        customerPanel.classList.add('mobile-hide-panel');
-        adminPanel.classList.add('mobile-show-panel');
+async function releaseTable(tnum) {
+    const { ok, data } = await apiFetch(`/tables/${encodeURIComponent(tnum)}/release`, { method: 'POST' });
+    showToast(data.message || data.detail, !ok);
+    loadTables();
+}
 
-        // Hide all inner sections by default
-        inventorySection.classList.add('mobile-hide-panel');
-        visualizerSection.classList.add('mobile-hide-panel');
-        managerSection.classList.add('mobile-hide-panel');
-        ordersSection.classList.add('mobile-hide-panel');
+// ==================== ADMIN & DIAGRAM ====================
+async function renderDiagram() {
+    const el = document.getElementById('mermaidDiagram');
+    if (!window.mermaid) return;
+    const { ok, data } = await apiFetch('/diagram');
+    if (!ok || !data.mermaid) return;
+    try {
+        el.removeAttribute('data-processed');
+        el.textContent = data.mermaid;
+        await mermaid.run({ nodes: [el] });
+    } catch (e) {
+        el.innerHTML = '<span style="color:var(--danger);">Diagram render failed.</span>';
+    }
+}
 
-        if (tabName === 'inventory') {
-            inventorySection.classList.add('mobile-show-section');
-            visualizerSection.classList.add('mobile-show-section');
-            // If the visualizer section expands, render the Mermaid chart
-            if (isVisualizerOpen) renderDiagram();
-        } else if (tabName === 'manager') {
-            managerSection.classList.add('mobile-show-section');
-        } else if (tabName === 'tracker') {
-            ordersSection.classList.add('mobile-show-section');
-        }
+async function loadAdminData() {
+    const [cRes, sRes, aRes] = await Promise.all([apiFetch('/customers'), apiFetch('/settings'), apiFetch('/audit-logs?limit=40')]);
+    document.getElementById('customersList').innerHTML = cRes.ok
+        ? (cRes.data.customers || []).map(c => `<div class="compact-row"><span><strong>${escapeHtml(c.name)}</strong> (${escapeHtml(c.external_ref)})</span><span>${c.order_count} orders • ${money(c.total_spent)}</span></div>`).join('') || '<div class="empty-state">No customers yet.</div>'
+        : '<div class="empty-state">Manager/Admin login required.</div>';
+
+    document.getElementById('settingsList').innerHTML = sRes.ok
+        ? Object.entries(sRes.data.settings || {}).map(([k, v]) => `<div class="compact-row"><span><code>${escapeHtml(k)}</code></span><span><strong>${escapeHtml(String(v))}</strong></span></div>`).join('')
+        : '<div class="empty-state">Manager/Admin login required.</div>';
+
+    document.getElementById('auditLogsList').innerHTML = aRes.ok
+        ? (aRes.data.logs || []).map(l => `<div class="compact-row"><span><strong>${escapeHtml(l.action)}</strong> • ${escapeHtml(l.entity_type)}#${escapeHtml(l.entity_id)}</span><span style="color:var(--text-muted);">${escapeHtml(l.actor)} (${escapeHtml(l.actor_role)})</span></div>`).join('') || '<div class="empty-state">No audit logs yet.</div>'
+        : '<div class="empty-state">Manager/Admin login required.</div>';
+}
+
+async function resetSystem() {
+    if (!confirm('ADMIN ONLY: Reset database AND persistent LangGraph conversation memory?')) return;
+    const { ok, data } = await apiFetch('/reset', { method: 'POST' });
+    showToast(data.message || data.detail, !ok);
+    if (ok) {
+        loadThreadHistory(currentThreadId);
+        refreshCustomerOrders();
+        refreshAllStaffViews();
     }
 }

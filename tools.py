@@ -1,40 +1,57 @@
-from langchain_core.tools import tool
-from langchain_core.runnables import RunnableConfig
-from typing import Optional
+"""Validated, session-isolated LangChain tools wrapping deterministic backend services."""
 import json
+from typing import Optional
+
+from langchain_core.runnables import RunnableConfig
+from langchain_core.tools import tool
+
 from db import (
-    get_item_by_name, 
+    approve_order_and_deduct_stock_db,
+    fuzzy_match_menu,
+    get_item_by_name,
     get_menu_items_db,
-    create_order_db, 
     get_order_by_id,
     get_orders_by_thread_db,
     reject_order_db,
-    approve_order_and_deduct_stock_db,
-    modify_order_in_db,
-    cancel_order_db
+)
+from services.complaints import (
+    create_complaint_service,
+    get_complaints_by_thread_db,
+)
+from services.orders import (
+    assign_table_to_order_service,
+    cancel_order_service,
+    create_order_service,
+    list_tables_db,
+    modify_order_service,
+)
+from services.payments import (
+    initiate_payment_service,
+    request_refund_service,
 )
 
 
 def _resolve_item_name(item_name: str) -> str:
-    resolved_item = get_item_by_name(item_name)
-    return resolved_item['name'] if resolved_item else item_name
+    resolved = get_item_by_name(item_name)
+    return resolved["name"] if resolved else item_name
 
 
 def _validate_and_resolve_items(items):
-    """Validate items list, resolve names against the active menu, and merge duplicates."""
+    """Validate items list, resolve names against active menu (fuzzy/alias), and merge duplicates."""
     if not isinstance(items, list) or not items:
         return None, "Order must contain at least one item."
     merged = {}
     for item in items:
-        if not isinstance(item, dict) or 'name' not in item or 'qty' not in item:
+        if not isinstance(item, dict) or "name" not in item or "qty" not in item:
             return None, "Each item must be an object with 'name' and 'qty'."
-        raw_name = str(item['name']).strip()
-        qty = item['qty']
+        raw_name = str(item["name"]).strip()
+        qty = item["qty"]
         if not raw_name:
             return None, "Item name cannot be empty."
         if isinstance(qty, bool) or not isinstance(qty, int) or qty <= 0:
             return None, f"Quantity for '{raw_name}' must be a positive whole number."
-        resolved_name = _resolve_item_name(raw_name)
+        matched = get_item_by_name(raw_name)
+        resolved_name = matched["name"] if matched else raw_name
         key = resolved_name.lower()
         if key in merged:
             merged[key]["qty"] += qty
@@ -49,8 +66,24 @@ def _get_thread_id(config: Optional[RunnableConfig]) -> Optional[str]:
     return config.get("configurable", {}).get("thread_id")
 
 
-def _check_feasibility_internal(resolved_items, order_id: Optional[int] = None, thread_id: Optional[str] = None):
-    """Validate that resolved_items exist on the active menu and fit within available stock."""
+def _format_order_total(items: list[dict]) -> tuple[str, float]:
+    """Compute exact subtotal in INR from live menu prices."""
+    total = 0.0
+    parts = []
+    for item in items:
+        db_item = get_item_by_name(item["name"])
+        qty = int(item["qty"])
+        if db_item:
+            price = float(db_item["price"])
+            line_total = round(price * qty, 2)
+            total += line_total
+            parts.append(f"{db_item['name']} x{qty} (₹{line_total:g})")
+        else:
+            parts.append(f"{item['name']} x{qty}")
+    return ", ".join(parts), round(total, 2)
+
+
+def _check_feasibility_internal(resolved_items: list[dict], order_id: Optional[int] = None, thread_id: Optional[str] = None):
     restored_stock = {}
     if order_id is not None:
         order = get_order_by_id(order_id)
@@ -58,56 +91,66 @@ def _check_feasibility_internal(resolved_items, order_id: Optional[int] = None, 
             return False, f"Order #{order_id} not found."
         if thread_id and order.get("customer_thread_id") != thread_id:
             return False, f"Order #{order_id} does not belong to your session."
-        if order.get("status") in ("DELIVERED", "CANCELLED"):
+        if order.get("status") in ("PREPARING", "READY", "SERVED", "DELIVERED", "COMPLETED", "CANCELLED"):
             return False, f"Order #{order_id} is already {order['status']} and cannot be modified."
-        if order.get("status") == "APPROVED":
-            for item in order['items']:
-                key = item['name'].lower()
-                restored_stock[key] = restored_stock.get(key, 0) + item['qty']
+        if order.get("status") in ("APPROVED", "CONFIRMED", "ACCEPTED"):
+            for item in order["items"]:
+                key = item["name"].lower()
+                restored_stock[key] = restored_stock.get(key, 0) + int(item["qty"])
 
     for entry in resolved_items:
-        name = entry['name']
-        qty = entry['qty']
+        name = entry["name"]
+        qty = entry["qty"]
         db_item = get_item_by_name(name)
         if not db_item:
             return False, f"'{name}' is not on the menu."
-        extra = restored_stock.get(db_item['name'].lower(), 0)
-        available = db_item['available_qty'] + extra
+        if db_item.get("is_quarantined"):
+            return False, f"'{db_item['name']}' is temporarily unavailable due to a quality check."
+        extra = restored_stock.get(db_item["name"].lower(), 0)
+        available = int(db_item["available_qty"]) + extra
         if available < qty:
             return False, f"Only {available} '{db_item['name']}' left in stock."
     return True, "FEASIBLE"
 
 
-def _format_order_total(items):
-    """Calculate exact total price in INR from live menu prices."""
-    total = 0.0
-    parts = []
-    for item in items:
-        db_item = get_item_by_name(item['name'])
-        qty = item['qty']
-        if db_item:
-            price = db_item['price']
-            line_total = price * qty
-            total += line_total
-            parts.append(f"{db_item['name']} x{qty} (₹{line_total:g})")
-        else:
-            parts.append(f"{item['name']} x{qty}")
-    return ", ".join(parts), total
-
-
 @tool
 def get_menu() -> str:
     """
-    Fetch the live restaurant menu with exact item names, prices (INR), and available stock.
+    Fetch the live restaurant menu with exact item names, categories, INR prices (₹), and stock.
     """
     items = get_menu_items_db()
     if not items:
         return "The menu is currently empty."
-    lines = [
-        f"- {item['name']}: ₹{item['price']:g} ({item['available_qty']} in stock)"
-        for item in items
-    ]
+    lines = []
+    for item in items:
+        if item.get("is_quarantined"):
+            status_str = "TEMPORARILY UNAVAILABLE (quality check)"
+        elif item["available_qty"] <= 0:
+            status_str = "OUT OF STOCK"
+        else:
+            status_str = f"{item['available_qty']} in stock"
+        lines.append(f"- {item['name']} ({item.get('category', 'Main')}): ₹{item['price']:g} — {status_str}")
     return "Current Live Menu:\n" + "\n".join(lines)
+
+
+@tool
+def search_menu_item(query: str) -> str:
+    """
+    Search the menu with fuzzy/typo matching (e.g., 'margrita', 'manchurain', 'coke').
+    Always use this when checking if an unfamiliar or possibly misspelled dish exists.
+    """
+    matches = fuzzy_match_menu(query)
+    if not matches:
+        available = [f"{i['name']} (₹{i['price']:g})" for i in get_menu_items_db() if i["available_qty"] > 0 and not i.get("is_quarantined")]
+        return (
+            f"NOT FOUND: '{query}' is not currently listed on the AAS Restaurant menu. "
+            f"Available alternatives: {', '.join(available)}."
+        )
+    lines = [
+        f"- {m['name']}: ₹{m['price']:g} ({'QUARANTINED' if m.get('is_quarantined') else str(m['available_qty']) + ' in stock'})"
+        for m in matches[:5]
+    ]
+    return f"Menu matches for '{query}':\n" + "\n".join(lines)
 
 
 @tool
@@ -118,14 +161,16 @@ def check_item_availability(item_name: str, qty: int) -> str:
     """
     if isinstance(qty, bool) or not isinstance(qty, int) or qty <= 0:
         return "UNAVAILABLE: Quantity must be a positive whole number."
-    resolved_name = _resolve_item_name(item_name)
-    db_item = get_item_by_name(resolved_name)
+    db_item = get_item_by_name(item_name)
     if not db_item:
         return f"UNAVAILABLE: {item_name} is not on the menu."
-    avail = db_item['available_qty']
+    if db_item.get("is_quarantined"):
+        return f"UNAVAILABLE: {db_item['name']} is temporarily stopped for a food safety check."
+    avail = int(db_item["available_qty"])
     if avail < qty:
         return f"UNAVAILABLE: Only {avail} of {db_item['name']} available in stock."
     return f"AVAILABLE: {db_item['name']} is in stock with {avail} units available."
+
 
 @tool
 def check_order_feasibility(items_json: str, order_id: Optional[int] = None, config: RunnableConfig = None) -> str:
@@ -139,20 +184,27 @@ def check_order_feasibility(items_json: str, order_id: Optional[int] = None, con
         items, validation_err = _validate_and_resolve_items(raw_items)
         if validation_err:
             return f"INFEASIBLE: {validation_err}"
-        thread_id = _get_thread_id(config)
-        ok, msg = _check_feasibility_internal(items, order_id=order_id, thread_id=thread_id)
+        ok, msg = _check_feasibility_internal(items, order_id=order_id, thread_id=_get_thread_id(config))
         if not ok:
             return f"INFEASIBLE: {msg}"
         return "FEASIBLE: Order is feasible and can be sent for approval."
     except Exception as e:
-        return f"Error checking feasibility: {str(e)}"
+        return f"Error checking feasibility: {e}"
+
 
 @tool
-def create_order(items_json: str, config: RunnableConfig) -> str:
+def create_order(
+    items_json: str,
+    order_type: str = "TAKEAWAY",
+    table_number: Optional[str] = None,
+    config: RunnableConfig = None,
+) -> str:
     """
     Creates a new order with status PENDING_APPROVAL.
-    Validates menu items and live stock feasibility before creating the order.
-    Input: items_json (JSON string of list like [{"name": "Veg Burger", "qty": 2}])
+    Validates menu items, live stock feasibility, tax, and table availability.
+    Input: items_json (e.g. '[{"name": "Veg Burger", "qty": 2}]'),
+           order_type ('DINE_IN', 'TAKEAWAY', or 'DELIVERY'),
+           optional table_number (e.g. 'T1' for dine-in).
     """
     try:
         thread_id = _get_thread_id(config) or "default_thread"
@@ -160,23 +212,38 @@ def create_order(items_json: str, config: RunnableConfig) -> str:
         resolved_items, validation_err = _validate_and_resolve_items(raw_items)
         if validation_err:
             return f"Error creating order: {validation_err}"
-        ok, msg = _check_feasibility_internal(resolved_items)
+        ok_f, f_msg = _check_feasibility_internal(resolved_items)
+        if not ok_f:
+            return f"Error creating order: INFEASIBLE - {f_msg}"
+        ok, order, err = create_order_service(
+            thread_id=thread_id,
+            items_list=resolved_items,
+            order_type=order_type,
+            table_number=table_number,
+            initial_status="PENDING_APPROVAL",
+            reserve_stock=False,
+            actor=thread_id,
+            actor_role="CUSTOMER",
+        )
         if not ok:
-            return f"Error creating order: INFEASIBLE - {msg}"
-        order_id = create_order_db(thread_id, resolved_items)
-        summary, total = _format_order_total(resolved_items)
+            return f"Error creating order: {err}"
+        summary, subtotal = _format_order_total(resolved_items)
+        table_info = f" Table: {order['table_number']}." if order.get("table_number") else ""
         return (
-            f"Order created with ID: {order_id}. Status: PENDING_APPROVAL. "
-            f"Items: {summary}. Total: ₹{total:g}. Waiting for manager approval."
+            f"Order created with ID: {order['order_id']}. Status: PENDING_APPROVAL. "
+            f"Type: {order['order_type']}.{table_info} Items: {summary}. "
+            f"Total: ₹{subtotal:g}. (With tax ₹{order['tax_amount']:g}, Final payable: ₹{order['final_total']:g}.) "
+            f"Waiting for manager approval."
         )
     except Exception as e:
-        return f"Error creating order: {str(e)}"
+        return f"Error creating order: {e}"
+
 
 @tool
-def get_my_orders(config: RunnableConfig) -> str:
+def get_my_orders(config: RunnableConfig = None) -> str:
     """
     Fetch all orders belonging to the current customer session (newest first),
-    including order IDs, statuses, items, exact INR totals, and manager notes.
+    including order IDs, statuses, items, exact INR totals, payment status, and manager notes.
     """
     thread_id = _get_thread_id(config) or "default_thread"
     orders = get_orders_by_thread_db(thread_id)
@@ -184,19 +251,22 @@ def get_my_orders(config: RunnableConfig) -> str:
         return "You have not placed any orders in this session yet."
     lines = []
     for order in orders:
-        summary, total = _format_order_total(order['items'])
-        note = order.get('manager_note', '') or 'None'
+        summary, subtotal = _format_order_total(order["items"])
+        delay = f" | Estimated delay: {order['delay_minutes']} min ({order['delay_reason']})" if order.get("delay_minutes") else ""
+        table_str = f" | Table: {order['table_number']}" if order.get("table_number") else ""
         lines.append(
-            f"- Order #{order['order_id']}: Status = {order['status']}, "
-            f"Items = {summary}, Total = ₹{total:g}, Manager Note = '{note}'"
+            f"- Order #{order['order_id']}: Status = {order['status']} | Type = {order.get('order_type', 'TAKEAWAY')}{table_str} | "
+            f"Items = {summary} | Subtotal = ₹{subtotal:g} | Tax = ₹{order.get('tax_amount', 0):g} | Final = ₹{order.get('final_total', subtotal):g} | "
+            f"Payment = {order.get('payment_status', 'UNPAID')}{delay} | Manager Note = '{order.get('manager_note', '') or 'None'}'"
         )
     return "Your Orders:\n" + "\n".join(lines)
+
 
 @tool
 def get_order_status(order_id: int, config: RunnableConfig = None) -> str:
     """
-    Fetch the current status of an order belonging to the current customer session.
-    Input: order_id (int)
+    Fetch the live database status, payment status, kitchen progress, totals, and manager note
+    of an order belonging to the current customer session.
     """
     order = get_order_by_id(order_id)
     if not order:
@@ -204,19 +274,22 @@ def get_order_status(order_id: int, config: RunnableConfig = None) -> str:
     thread_id = _get_thread_id(config)
     if thread_id and order.get("customer_thread_id") != thread_id:
         return f"Order #{order_id} does not belong to your session."
-    summary, total = _format_order_total(order['items'])
+    summary, subtotal = _format_order_total(order["items"])
+    delay = f" Estimated delay: {order['delay_minutes']} min ({order['delay_reason']})." if order.get("delay_minutes") else ""
+    table_str = f" Table = {order['table_number']}." if order.get("table_number") else ""
     return (
-        f"Order #{order_id}: Status = {order['status']}. "
-        f"Items = {summary}. Total = ₹{total:g}. "
+        f"Order #{order_id}: Status = {order['status']}. Type = {order.get('order_type', 'TAKEAWAY')}.{table_str} "
+        f"Items = {summary}. Total = ₹{subtotal:g}. Tax = ₹{order.get('tax_amount', 0):g}. "
+        f"Final = ₹{order.get('final_total', subtotal):g}. Payment = {order.get('payment_status', 'UNPAID')}.{delay} "
         f"Manager Note = '{order.get('manager_note', '')}'."
     )
+
 
 @tool
 def modify_order(order_id: int, new_items_json: str, config: RunnableConfig = None) -> str:
     """
     Modifies items in an existing order belonging to the current customer session.
     Resets status to PENDING_APPROVAL.
-    Input: order_id (int), new_items_json (JSON string of list like [{"name": "Veg Burger", "qty": 1}])
     """
     try:
         existing = get_order_by_id(order_id)
@@ -229,18 +302,168 @@ def modify_order(order_id: int, new_items_json: str, config: RunnableConfig = No
         resolved_items, validation_err = _validate_and_resolve_items(raw_items)
         if validation_err:
             return f"Error modifying order: {validation_err}"
-        success, message = modify_order_in_db(order_id, resolved_items)
+        success, message = modify_order_service(order_id, resolved_items, actor=thread_id or "customer", actor_role="CUSTOMER")
         if success:
-            summary, total = _format_order_total(resolved_items)
+            summary, subtotal = _format_order_total(resolved_items)
             return (
                 f"Order #{order_id} modified successfully. Status reset to PENDING_APPROVAL. "
-                f"Updated Items: {summary}. Updated Total: ₹{total:g}. Please get manager approval again."
+                f"Updated Items: {summary}. Updated Total: ₹{subtotal:g}. Please get manager approval again."
             )
-        else:
-            return f"Error modifying order: {message}"
+        return f"Error modifying order: {message}"
     except Exception as e:
-        return f"Error modifying order: {str(e)}"
+        return f"Error modifying order: {e}"
 
+
+@tool
+def cancel_order(order_id: int, reason: str = "Customer requested cancellation", config: RunnableConfig = None) -> str:
+    """
+    Cancels an order belonging to the current customer session.
+    If preparation has already started, escalates a CANCEL_REQUESTED to the manager instead of blind cancellation.
+    """
+    try:
+        existing = get_order_by_id(order_id)
+        if not existing:
+            return f"Error cancelling order: Order #{order_id} not found."
+        thread_id = _get_thread_id(config)
+        if thread_id and existing.get("customer_thread_id") != thread_id:
+            return f"Error cancelling order: Order #{order_id} does not belong to your session."
+        success, message = cancel_order_service(order_id, actor=thread_id or "customer", actor_role="CUSTOMER", reason=reason)
+        if not success:
+            return f"Error cancelling order: {message}"
+        if "CANCEL_REQUESTED" in message:
+            return message
+        return f"Order #{order_id} has been CANCELLED successfully. Stock is restored if it was approved and not yet prepared."
+    except Exception as e:
+        return f"Error cancelling order: {e}"
+
+
+@tool
+def check_tables() -> str:
+    """List restaurant dine-in tables, seating capacities, and live availability."""
+    tables = list_tables_db()
+    if not tables:
+        return "No tables configured."
+    lines = [
+        f"- Table {t['table_number']}: Seats {t['capacity']} — {t['status']}"
+        + (f" (Order #{t['current_order_id']})" if t.get("current_order_id") else "")
+        for t in tables
+    ]
+    return "Live Table Status:\n" + "\n".join(lines)
+
+
+@tool
+def assign_table(order_id: int, table_number: str, config: RunnableConfig = None) -> str:
+    """Assign a dine-in table to an order belonging to the current customer session."""
+    existing = get_order_by_id(order_id)
+    if not existing:
+        return f"Error: Order #{order_id} not found."
+    thread_id = _get_thread_id(config)
+    if thread_id and existing.get("customer_thread_id") != thread_id:
+        return f"Error: Order #{order_id} does not belong to your session."
+    ok, msg = assign_table_to_order_service(order_id, table_number, actor=thread_id or "customer", actor_role="CUSTOMER")
+    return msg if ok else f"Error assigning table: {msg}"
+
+
+@tool
+def pay_order_sandbox(order_id: int, method: str = "SANDBOX_CARD", config: RunnableConfig = None) -> str:
+    """
+    Process a clearly-labeled SANDBOX (simulated, non-real) payment for an order.
+    NEVER describe this as real money or generate external payment URLs.
+    """
+    thread_id = _get_thread_id(config)
+    ok, pay, msg = initiate_payment_service(
+        order_id=order_id,
+        thread_id=thread_id,
+        method=method,
+        simulate_outcome="SUCCESS",
+        actor=thread_id or "customer",
+        actor_role="CUSTOMER",
+    )
+    return msg if ok else f"Payment not completed: {msg}"
+
+
+@tool
+def request_refund(order_id: int, amount: float, reason: str, config: RunnableConfig = None) -> str:
+    """
+    Submit a refund request for manager approval. NEVER auto-refunds money.
+    """
+    thread_id = _get_thread_id(config)
+    ok, ref, msg = request_refund_service(
+        order_id=order_id,
+        amount=amount,
+        reason=reason,
+        thread_id=thread_id,
+        requested_by=thread_id or "customer",
+        actor_role="CUSTOMER",
+    )
+    return msg if ok else f"Refund request blocked: {msg}"
+
+
+@tool
+def report_complaint(
+    description: str,
+    order_id: Optional[int] = None,
+    affected_item: str = "",
+    affected_qty: int = 0,
+    requested_resolution: str = "",
+    config: RunnableConfig = None,
+) -> str:
+    """
+    Create a customer complaint ticket (and critical food safety incident if hair, foreign object,
+    undercooked, or spoiled food is reported). Automatically escalates to the manager.
+    NEVER auto-refunds or auto-closes a complaint.
+    """
+    thread_id = _get_thread_id(config) or "default_thread"
+    # Verify affected_item exists in order; pass quarantine_batch=True automatically for hair/foreign object/spoilage
+    from services.complaints import classify_complaint
+
+    cat, sev, is_safety = classify_complaint(description)
+    ok, comp, msg = create_complaint_service(
+        thread_id=thread_id,
+        description=description,
+        order_id=order_id,
+        affected_item=affected_item,
+        affected_qty=affected_qty,
+        requested_resolution=requested_resolution,
+        category=cat,
+        quarantine_batch=(is_safety and bool(affected_item)),
+        actor=thread_id,
+        actor_role="CUSTOMER",
+    )
+    if not ok:
+        return f"Complaint error: {msg}"
+    safety_note = ""
+    if comp["is_food_safety"]:
+        safety_note = (
+            f" CRITICAL FOOD SAFETY INCIDENT #{comp['incident_id']} logged."
+            + (" Affected item temporarily quarantined pending inspection." if comp["batch_quarantined"] else "")
+        )
+    amt_note = (
+        f" Affected item value calculated from order snapshot: {comp['affected_item']} x{comp['affected_qty']} = ₹{comp['affected_amount']:g}."
+        if comp["affected_amount"] > 0
+        else ""
+    )
+    return (
+        f"Complaint ticket #{comp['complaint_id']} created (Category: {comp['category']}, Severity: {comp['severity']})."
+        f"{safety_note}{amt_note} Escalated to the restaurant manager for review. No automatic refund has been issued."
+    )
+
+
+@tool
+def get_my_complaints(config: RunnableConfig = None) -> str:
+    """Fetch complaint tickets submitted in the current customer session."""
+    thread_id = _get_thread_id(config) or "default_thread"
+    comps = get_complaints_by_thread_db(thread_id)
+    if not comps:
+        return "You have no complaint tickets in this session."
+    lines = [
+        f"- Complaint #{c['complaint_id']} (Order #{c.get('order_id') or 'N/A'}): {c['category']} [{c['severity']}] — Status: {c['status']} | Affected: {c.get('affected_item') or 'Unspecified'} (₹{c.get('affected_amount', 0):g}) | Decision: {c.get('manager_decision') or 'Pending'}"
+        for c in comps
+    ]
+    return "Your Complaints:\n" + "\n".join(lines)
+
+
+# INTERNAL TOOL ONLY — NEVER bound to customer-facing LLM!
 @tool
 def update_order_status(order_id: int, decision: str, note: str = "") -> str:
     """
@@ -252,35 +475,10 @@ def update_order_status(order_id: int, decision: str, note: str = "") -> str:
         success, message = approve_order_and_deduct_stock_db(order_id, note)
         if success:
             return f"Order #{order_id} APPROVED. Stock deducted. Status updated to APPROVED."
-        else:
-            return f"Approval failed: {message}"
+        return f"Approval failed: {message}"
     elif decision_clean == "reject":
         success, message = reject_order_db(order_id, note)
         if success:
             return f"Order #{order_id} REJECTED. Reason/Note: {note}."
-        else:
-            return f"Rejection failed: {message}"
-    else:
-        return "Invalid decision. Use 'approve' or 'reject'."
-
-@tool
-def cancel_order(order_id: int, config: RunnableConfig = None) -> str:
-    """
-    Cancels an order belonging to the current customer session.
-    If it was approved, restores inventory to stock.
-    Input: order_id (int)
-    """
-    try:
-        existing = get_order_by_id(order_id)
-        if not existing:
-            return f"Error cancelling order: Order #{order_id} not found."
-        thread_id = _get_thread_id(config)
-        if thread_id and existing.get("customer_thread_id") != thread_id:
-            return f"Error cancelling order: Order #{order_id} does not belong to your session."
-        success, message = cancel_order_db(order_id)
-        if success:
-            return f"Order #{order_id} has been CANCELLED successfully. Stock is restored if it was approved."
-        else:
-            return f"Error cancelling order: {message}"
-    except Exception as e:
-        return f"Error cancelling order: {str(e)}"
+        return f"Rejection failed: {message}"
+    return "Invalid decision. Use 'approve' or 'reject'."

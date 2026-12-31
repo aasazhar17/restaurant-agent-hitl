@@ -13,6 +13,8 @@ env/
 # Databases
 data/restaurant.db
 data/*.db
+data/*.db-wal
+data/*.db-shm
 
 # IDEs
 .vscode/
