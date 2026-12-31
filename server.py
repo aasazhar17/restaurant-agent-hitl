@@ -853,6 +853,11 @@ async def submit_upi_utr_api(body: UpiUtrRequest):
     ok, msg = submit_upi_utr_service(body.payment_id, body.utr_ref, thread_id=body.thread_id)
     if not ok:
         raise HTTPException(status_code=400, detail=msg)
+    conn = get_connection()
+    prow = conn.execute("SELECT order_id, thread_id FROM payments WHERE payment_id = ?", (body.payment_id,)).fetchone()
+    conn.close()
+    if prow:
+        _sync_graph_event(prow["thread_id"], f"Payment Update: {msg}")
     return {"message": msg, "status": "PAYMENT_PENDING"}
 
 

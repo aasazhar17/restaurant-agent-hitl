@@ -10,6 +10,8 @@ let cachedOrders = [];
 let selectedMenuCat = 'ALL';
 let selectedOrderFilter = 'ALL';
 let _qrExpiryTimer = null;
+let lastHistoryCount = -1;
+let lastHistoryThread = '';
 
 const VIEW_META = {
     chat: { title: 'AI Ordering Assistant', sub: 'Natural language ordering in English, Hindi & Hinglish with HITL approval' },
@@ -128,7 +130,7 @@ function switchView(view) {
 }
 
 function refreshCurrentView() {
-    if (currentView === 'chat') { refreshCustomerOrders(); refreshMenu(); }
+    if (currentView === 'chat') { loadThreadHistory(currentThreadId, false); refreshCustomerOrders(); refreshMenu(); }
     else if (currentView === 'menu') refreshMenu();
     else if (currentView === 'overview') loadAnalytics();
     else if (currentView === 'approvals') loadApprovals();
@@ -164,8 +166,17 @@ document.addEventListener('DOMContentLoaded', async () => {
     await checkAuth();
     await refreshMenu();
     loadTables();
-    loadThreadHistory(currentThreadId);
+    loadThreadHistory(currentThreadId, true);
     refreshCustomerOrders();
+
+    // Auto-sync live customer chat & orders when manager/kitchen updates from another tab or phone
+    setInterval(() => {
+        if (document.hidden || isSending) return;
+        if (currentView === 'chat') {
+            loadThreadHistory(currentThreadId, false);
+            refreshCustomerOrders();
+        }
+    }, 5000);
 });
 
 // ==================== AUTH ====================
@@ -267,6 +278,7 @@ function refreshAllStaffViews() {
         loadPayments();
         loadAdminData();
     }
+    loadThreadHistory(currentThreadId, false);
 }
 
 // ==================== CHAT ====================
@@ -293,14 +305,19 @@ function appendMessage(sender, htmlOrText) {
     area.scrollTop = area.scrollHeight;
 }
 
-async function loadThreadHistory(threadId) {
+async function loadThreadHistory(threadId, force = true) {
+    const { ok, data } = await apiFetch(`/history/${encodeURIComponent(threadId)}`);
+    const messages = (ok && Array.isArray(data.messages)) ? data.messages : [];
+    // Skip re-rendering during background polling if nothing changed (prevents scroll jump)
+    if (!force && lastHistoryThread === threadId && messages.length === lastHistoryCount) {
+        return;
+    }
+    lastHistoryThread = threadId;
+    lastHistoryCount = messages.length;
     const area = document.getElementById('chatArea');
     area.innerHTML = '';
     appendMessage('bot', `Welcome to <strong>AAS Restaurant</strong>! Active session: <code>${escapeHtml(threadId)}</code>.<br>Ask for our menu, order in <strong>English, Hindi, or Hinglish</strong>, request dine-in tables, pay via <strong>UPI QR / Cash</strong>, or report any issue.`);
-    const { ok, data } = await apiFetch(`/history/${encodeURIComponent(threadId)}`);
-    if (ok && Array.isArray(data.messages)) {
-        data.messages.forEach(m => appendMessage(m.sender, m.sender === 'bot' ? formatBotMarkdown(m.text) : m.text));
-    }
+    messages.forEach(m => appendMessage(m.sender, m.sender === 'bot' ? formatBotMarkdown(m.text) : m.text));
 }
 
 async function sendMessage() {
@@ -336,6 +353,7 @@ async function sendMessage() {
             return;
         }
         appendMessage('bot', formatBotMarkdown(data.response || ''));
+        lastHistoryCount = -1; // Force next sync to include new server-persisted messages
         if (data.requires_manager) {
             appendMessage('bot', `<strong>⚠️ HITL Approval Required:</strong> Order #${data.order_id} has been sent to the Manager Approvals queue.`);
         }
@@ -456,6 +474,7 @@ async function submitUtr(paymentId) {
     if (ok) {
         closePaymentModal();
         refreshCustomerOrders();
+        loadThreadHistory(currentThreadId, true);
         if (currentUser) loadPayments();
     }
 }
@@ -479,6 +498,7 @@ async function selectCashAtCounter(orderId) {
     `;
     document.getElementById('paymentModal').style.display = 'flex';
     refreshCustomerOrders();
+    loadThreadHistory(currentThreadId, true);
     if (currentUser) loadPayments();
 }
 
@@ -1018,6 +1038,7 @@ async function reconcilePay(id, finalStatus, existingUtr = '') {
     loadPayments();
     loadAnalytics();
     refreshCustomerOrders();
+    loadThreadHistory(currentThreadId, true);
 }
 
 // ==================== COMPLAINTS & FOOD SAFETY ====================

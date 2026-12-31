@@ -123,7 +123,7 @@ code {
 .brand-name { font-family: var(--font-display); font-weight: 700; font-size: 1.05rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .brand-sub { font-size: 0.72rem; color: var(--text-muted); }
 
-.sidebar-close-btn { display: none; }
+.sidebar-close-btn { display: none !important; }
 
 .sidebar-nav {
     flex: 1;
@@ -795,7 +795,7 @@ code {
         transform: translateX(-100%);
     }
     .sidebar.open { transform: translateX(0); box-shadow: 16px 0 40px rgba(0, 0, 0, 0.65); }
-    .sidebar-close-btn { display: inline-flex; }
+    .sidebar-close-btn { display: inline-flex !important; }
     .menu-toggle-btn { display: inline-flex; }
     .topbar { padding: 10px 16px; }
     .content-area { padding: 16px; }
