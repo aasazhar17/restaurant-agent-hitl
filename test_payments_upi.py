@@ -66,7 +66,11 @@ def run_payment_tests():
     assert "<svg" in r_qr.text
     print("[PASS] Dynamic UPI QR SVG + GPay/PhonePe/Paytm/BHIM deep links + dedup")
 
-    # 4. UTR submission records ref WITHOUT marking PAID
+    # 4. Reject order ref pasted as UTR; accept real 12-digit numeric UTR WITHOUT marking PAID
+    r_utr_bad = anon.post("/payments/upi-utr", json={"payment_id": p1["payment_id"], "utr_ref": p1["transaction_ref"], "thread_id": "upi_cust_1"})
+    assert r_utr_bad.status_code == 400 and "order reference" in r_utr_bad.json()["detail"].lower()
+    r_utr_short = anon.post("/payments/upi-utr", json={"payment_id": p1["payment_id"], "utr_ref": "AASO12345678", "thread_id": "upi_cust_1"})
+    assert r_utr_short.status_code == 400
     r_utr = anon.post("/payments/upi-utr", json={"payment_id": p1["payment_id"], "utr_ref": "432198765432", "thread_id": "upi_cust_1"})
     assert r_utr.status_code == 200
     assert get_order_by_id(o1["order_id"])["payment_status"] == "PAYMENT_PENDING", "UTR must NOT auto-mark PAID!"

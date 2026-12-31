@@ -208,12 +208,14 @@ def submit_upi_utr_service(
     thread_id: Optional[str] = None,
 ) -> tuple[bool, str]:
     """
-    Record customer's claimed 12-digit UPI UTR reference for manager verification.
-    CRITICAL: Does NOT mark the payment or order as PAID!
+    Record customer's claimed 12-digit numeric UPI UTR reference for manager verification.
+    CRITICAL: Does NOT mark the payment or order as PAID, and rejects the restaurant's own order ref!
     """
-    utr_clean = re.sub(r"[^A-Za-z0-9]", "", str(utr_ref or "")).upper()
-    if len(utr_clean) < 8 or len(utr_clean) > 22:
-        return False, "Please enter a valid UPI UTR / reference number (usually 12 digits)."
+    utr_clean = re.sub(r"\s+", "", str(utr_ref or "")).upper()
+    if utr_clean.startswith("AAS") or utr_clean.startswith("CASH") or utr_clean.startswith("RZP"):
+        return False, "That looks like the restaurant order reference, not your bank UTR. Enter the 12-digit numeric UTR/Ref No. from your GPay/PhonePe/Paytm receipt."
+    if not re.fullmatch(r"\d{12}", utr_clean):
+        return False, "Please enter a valid 12-digit numeric UPI UTR / Ref No. (found inside your GPay, PhonePe, Paytm, or BHIM payment receipt)."
 
     conn = get_connection()
     try:
@@ -222,6 +224,9 @@ def submit_upi_utr_service(
         if not pay:
             conn.rollback()
             return False, "Payment not found."
+        if utr_clean == re.sub(r"[^A-Z0-9]", "", (pay["transaction_ref"] or "").upper()):
+            conn.rollback()
+            return False, "You cannot submit the order reference ID as your UTR. Please enter the 12-digit UTR from your UPI app."
         if thread_id and pay["thread_id"] != thread_id:
             conn.rollback()
             return False, "Payment does not belong to your session."

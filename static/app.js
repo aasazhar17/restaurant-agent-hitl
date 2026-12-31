@@ -56,11 +56,16 @@ function money(val) {
 function dishEmoji(name, cat) {
     const n = String(name || '').toLowerCase();
     const c = String(cat || '').toLowerCase();
+    if (n.includes('biryani') || c.includes('biryani') || n.includes('pulao') || n.includes('rice')) return '🍛';
     if (n.includes('pizza') || c.includes('pizza')) return '🍕';
     if (n.includes('burger') || c.includes('burger')) return '🍔';
     if (n.includes('fries') || c.includes('side')) return '🍟';
     if (n.includes('mango') || n.includes('shake')) return '🥭';
-    if (n.includes('cola') || n.includes('coke') || c.includes('bev')) return '🥤';
+    if (n.includes('coffee') || n.includes('chai') || n.includes('tea')) return '☕';
+    if (n.includes('pasta') || n.includes('noodle') || n.includes('maggie')) return '🍝';
+    if (n.includes('sandwich') || n.includes('roll') || n.includes('wrap')) return '🥪';
+    if (n.includes('cake') || n.includes('dessert') || n.includes('ice')) return '🍰';
+    if (n.includes('cola') || n.includes('coke') || c.includes('bev') || n.includes('drink')) return '🥤';
     return '🍽️';
 }
 
@@ -698,7 +703,12 @@ async function loadAnalytics() {
         ? data.suspicious_alerts.map(a => `<div class="op-note" style="margin-bottom:8px;">${statusBadge(a.severity)} ${escapeHtml(a.message)}</div>`).join('')
         : emptyBox('fa-shield-check', 'No suspicious activity or critical alerts.');
 
+    const unpaidHint = (data.paid_orders === 0 && data.outstanding_payment_amount > 0)
+        ? `<div class="op-callout" style="margin-bottom:16px;"><i class="fa-solid fa-circle-info"></i> <strong>Why is Verified Revenue ₹0?</strong> You have <strong>${money(data.outstanding_payment_amount)}</strong> in unpaid/pending orders. Go to <strong>Payments &amp; UPI</strong> and click <strong>Verify &amp; Paid</strong> (or <strong>Cash Collected</strong>) after confirming real receipt — revenue updates immediately!</div>`
+        : '';
+
     el.innerHTML = `
+        ${unpaidHint}
         <div class="kpi-grid">
             ${kpis.map(k => `
                 <div class="kpi-card">
@@ -839,6 +849,7 @@ function renderOrdersList() {
             ${o.manager_note ? `<div class="op-note">${escapeHtml(o.manager_note)}</div>` : ''}
             <div class="op-actions">
                 ${['APPROVED', 'READY'].includes(o.status) ? `<button class="btn btn-success btn-sm" onclick="kitchenMove(${o.order_id}, 'DELIVERED')"><i class="fa-solid fa-truck"></i> Mark Delivered</button>` : ''}
+                ${['SERVED', 'DELIVERED'].includes(o.status) ? `<button class="btn btn-primary btn-sm" onclick="kitchenMove(${o.order_id}, 'COMPLETED')"><i class="fa-solid fa-flag-checkered"></i> Complete &amp; Free Table</button>` : ''}
                 ${['PENDING_APPROVAL', 'APPROVED', 'ACCEPTED', 'PREPARING', 'READY', 'CANCEL_REQUESTED'].includes(o.status) ? `<button class="btn btn-danger btn-sm" onclick="staffCancel(${o.order_id})"><i class="fa-solid fa-ban"></i> Cancel</button>` : ''}
             </div>
         </div>
