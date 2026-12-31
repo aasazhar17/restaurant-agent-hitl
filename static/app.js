@@ -1,14 +1,29 @@
-// static/app.js - AAS Restaurant v3 Full-Stack Operations Console (Zero Mock Data)
+// static/app.js — AAS Restaurant Commercial SaaS UI (All Backend APIs Preserved, Zero Mock Data)
 
 let currentThreadId = 'cust_session_1';
+let currentView = 'chat';
 let authToken = localStorage.getItem('aas_staff_token') || null;
 let currentUser = null;
 let isSending = false;
+let cachedMenu = [];
+let cachedOrders = [];
+let selectedMenuCat = 'ALL';
+let selectedOrderFilter = 'ALL';
+let _qrExpiryTimer = null;
 
-const chatArea = document.getElementById('chatArea');
-const userInput = document.getElementById('userInput');
-const sendBtn = document.getElementById('sendBtn');
-const threadIdSelect = document.getElementById('threadIdSelect');
+const VIEW_META = {
+    chat: { title: 'AI Ordering Assistant', sub: 'Natural language ordering in English, Hindi & Hinglish with HITL approval' },
+    menu: { title: 'Live Menu', sub: 'Real-time dishes, prices, descriptions & stock availability' },
+    overview: { title: 'Overview & P&L Analytics', sub: 'Verified revenue, taxes, food cost %, waste & suspicious alerts' },
+    approvals: { title: 'Manager HITL Approvals', sub: 'Human-in-the-loop queue for orders, refunds, complaints & stock adjustments' },
+    orders: { title: 'Live Orders Tracker', sub: 'Full 12-state order lifecycle with tax, discounts & table assignment' },
+    kitchen: { title: 'Kitchen Display System (KDS)', sub: 'Real-time prep board, delay reporting & ingredient availability' },
+    tables: { title: 'Floor & Table Management', sub: 'Live seating availability, dine-in assignments & table release' },
+    payments: { title: 'Payments, UPI QR & Refunds', sub: 'Dynamic UPI QR to mohammadali8587@sbi, Cash at Counter & Razorpay ready' },
+    complaints: { title: 'Food Safety & Complaints', sub: 'Critical incident tracking, batch quarantine & exact-item ₹ scoping' },
+    inventory: { title: 'Inventory & Menu Admin', sub: 'Stock levels, waste tracking, quarantine controls & transaction ledger' },
+    admin: { title: 'Admin Console & LangGraph', sub: 'Workflow visualizer, customers, system settings & immutable audit logs' },
+};
 
 if (window.mermaid) {
     mermaid.initialize({ startOnLoad: false, theme: 'dark', securityLevel: 'loose', flowchart: { useMaxWidth: true, htmlLabels: true } });
@@ -22,8 +37,8 @@ function escapeHtml(text) {
 
 function formatBotMarkdown(text) {
     let html = escapeHtml(text);
-    html = html.replace(/```([\s\S]*?)```/g, '<pre style="white-space:pre-wrap;background:rgba(0,0,0,0.25);padding:6px;border-radius:6px;margin:4px 0;"><code>$1</code></pre>');
-    html = html.replace(/`([^`\n]+)`/g, '<code style="background:rgba(255,255,255,0.08);padding:1px 4px;border-radius:4px;">$1</code>');
+    html = html.replace(/```([\s\S]*?)```/g, '<pre style="white-space:pre-wrap;background:rgba(0,0,0,0.3);padding:8px;border-radius:7px;margin:5px 0;"><code>$1</code></pre>');
+    html = html.replace(/`([^`\n]+)`/g, '<code>$1</code>');
     html = html.replace(/^###\s+(.+)$/gm, '<strong>$1</strong>');
     html = html.replace(/^##\s+(.+)$/gm, '<strong>$1</strong>');
     html = html.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
@@ -38,13 +53,32 @@ function money(val) {
     return `₹${Number.isInteger(num) ? num : num.toFixed(2)}`;
 }
 
+function dishEmoji(name, cat) {
+    const n = String(name || '').toLowerCase();
+    const c = String(cat || '').toLowerCase();
+    if (n.includes('pizza') || c.includes('pizza')) return '🍕';
+    if (n.includes('burger') || c.includes('burger')) return '🍔';
+    if (n.includes('fries') || c.includes('side')) return '🍟';
+    if (n.includes('mango') || n.includes('shake')) return '🥭';
+    if (n.includes('cola') || n.includes('coke') || c.includes('bev')) return '🥤';
+    return '🍽️';
+}
+
+function catClass(cat) {
+    const c = String(cat || '').toLowerCase();
+    if (c.includes('pizza')) return 'cat-pizza';
+    if (c.includes('burger')) return 'cat-burger';
+    if (c.includes('bev')) return 'cat-beverage';
+    return '';
+}
+
 function showToast(msg, isErr = false) {
     const el = document.getElementById('toast');
     el.textContent = msg;
-    el.style.borderColor = isErr ? 'rgba(239,68,68,0.75)' : 'rgba(16,185,129,0.75)';
+    el.style.borderColor = isErr ? 'rgba(244,63,94,0.8)' : 'rgba(16,185,129,0.8)';
     el.style.display = 'block';
     clearTimeout(window._toastTimer);
-    window._toastTimer = setTimeout(() => { el.style.display = 'none'; }, 3500);
+    window._toastTimer = setTimeout(() => { el.style.display = 'none'; }, 3600);
 }
 
 async function apiFetch(url, options = {}) {
@@ -59,85 +93,115 @@ async function apiFetch(url, options = {}) {
 function statusBadge(status) {
     const s = String(status || '').toUpperCase();
     if (['APPROVED', 'CONFIRMED', 'PAID', 'COMPLETED', 'SERVED', 'DELIVERED', 'READY', 'AVAILABLE', 'RESOLVED'].includes(s))
-        return `<span class="badge badge-ok">${escapeHtml(s)}</span>`;
-    if (['PENDING_APPROVAL', 'PENDING', 'PAYMENT_PENDING', 'CASH_DUE_AT_COUNTER', 'REFUND_PENDING', 'PREPARING', 'ACCEPTED', 'CANCEL_REQUESTED', 'RESERVED', 'PARTIALLY_REFUNDED'].includes(s))
-        return `<span class="badge badge-warn">${escapeHtml(s)}</span>`;
-    if (['REJECTED', 'CANCELLED', 'PAYMENT_FAILED', 'PAYMENT_EXPIRED', 'REFUND_FAILED', 'CRITICAL', 'OCCUPIED', 'ESCALATED', 'OPEN'].includes(s))
-        return `<span class="badge badge-danger">${escapeHtml(s)}</span>`;
-    return `<span class="badge badge-info">${escapeHtml(s)}</span>`;
+        return `<span class="badge badge-ok">${escapeHtml(s.replace(/_/g, ' '))}</span>`;
+    if (['PENDING_APPROVAL', 'PENDING', 'PAYMENT_PENDING', 'CASH_DUE_AT_COUNTER', 'REFUND_PENDING', 'PREPARING', 'ACCEPTED', 'CANCEL_REQUESTED', 'RESERVED', 'PARTIALLY_REFUNDED', 'MEDIUM'].includes(s))
+        return `<span class="badge badge-warn">${escapeHtml(s.replace(/_/g, ' '))}</span>`;
+    if (['REJECTED', 'CANCELLED', 'PAYMENT_FAILED', 'PAYMENT_EXPIRED', 'REFUND_FAILED', 'CRITICAL', 'HIGH', 'OCCUPIED', 'ESCALATED', 'OPEN'].includes(s))
+        return `<span class="badge badge-danger">${escapeHtml(s.replace(/_/g, ' '))}</span>`;
+    return `<span class="badge badge-info">${escapeHtml(s.replace(/_/g, ' '))}</span>`;
+}
+
+function emptyBox(icon, msg) {
+    return `<div class="empty-state"><i class="fa-solid ${icon}"></i>${msg}</div>`;
+}
+
+// ==================== SHELL & NAVIGATION ====================
+function toggleSidebar(open) {
+    document.getElementById('sidebar').classList.toggle('open', open);
+    document.getElementById('sidebarBackdrop').classList.toggle('show', open);
+}
+
+function switchView(view) {
+    currentView = view;
+    document.querySelectorAll('.nav-link').forEach(b => b.classList.toggle('active', b.dataset.view === view));
+    document.querySelectorAll('.view').forEach(v => v.classList.toggle('active', v.id === `view-${view}`));
+    const meta = VIEW_META[view] || { title: 'AAS Restaurant', sub: '' };
+    document.getElementById('pageTitle').textContent = meta.title;
+    document.getElementById('pageSubtitle').textContent = meta.sub;
+    toggleSidebar(false);
+    refreshCurrentView();
+}
+
+function refreshCurrentView() {
+    if (currentView === 'chat') { refreshCustomerOrders(); refreshMenu(); }
+    else if (currentView === 'menu') refreshMenu();
+    else if (currentView === 'overview') loadAnalytics();
+    else if (currentView === 'approvals') loadApprovals();
+    else if (currentView === 'orders') refreshOrders();
+    else if (currentView === 'kitchen') loadKitchen();
+    else if (currentView === 'tables') loadTables();
+    else if (currentView === 'payments') loadPayments();
+    else if (currentView === 'complaints') loadComplaints();
+    else if (currentView === 'inventory') refreshMenu();
+    else if (currentView === 'admin') { loadAdminData(); renderDiagram(); }
 }
 
 // ==================== INIT ====================
 document.addEventListener('DOMContentLoaded', async () => {
-    currentThreadId = threadIdSelect.value;
+    const threadSelect = document.getElementById('threadIdSelect');
+    currentThreadId = threadSelect.value;
 
-    sendBtn.addEventListener('click', sendMessage);
-    userInput.addEventListener('keypress', (e) => { if (e.key === 'Enter') sendMessage(); });
-    threadIdSelect.addEventListener('change', () => {
-        currentThreadId = threadIdSelect.value;
+    document.querySelectorAll('.nav-link').forEach(btn => {
+        btn.addEventListener('click', () => switchView(btn.dataset.view));
+    });
+
+    document.getElementById('sendBtn').addEventListener('click', sendMessage);
+    document.getElementById('userInput').addEventListener('keypress', e => { if (e.key === 'Enter') sendMessage(); });
+    document.getElementById('loginPassword').addEventListener('keypress', e => { if (e.key === 'Enter') doLogin(); });
+    document.getElementById('resetDbBtn').addEventListener('click', resetSystem);
+
+    threadSelect.addEventListener('change', () => {
+        currentThreadId = threadSelect.value;
         loadThreadHistory(currentThreadId);
         refreshCustomerOrders();
     });
 
-    document.querySelectorAll('.ops-tab').forEach(btn => {
-        btn.addEventListener('click', () => switchOpsTab(btn.dataset.tab));
-    });
-
-    document.getElementById('openLoginBtn').addEventListener('click', () => {
-        document.getElementById('loginModal').style.display = 'flex';
-    });
-    document.getElementById('closeLoginBtn').addEventListener('click', () => {
-        document.getElementById('loginModal').style.display = 'none';
-    });
-    document.getElementById('submitLoginBtn').addEventListener('click', doLogin);
-    document.getElementById('loginPassword').addEventListener('keypress', (e) => { if (e.key === 'Enter') doLogin(); });
-    document.getElementById('resetDbBtn').addEventListener('click', resetSystem);
-
     await checkAuth();
-    refreshMenu();
+    await refreshMenu();
     loadTables();
     loadThreadHistory(currentThreadId);
     refreshCustomerOrders();
 });
 
-function switchOpsTab(tab) {
-    document.querySelectorAll('.ops-tab').forEach(b => b.classList.toggle('active', b.dataset.tab === tab));
-    document.querySelectorAll('.tab-pane').forEach(p => p.classList.toggle('active', p.id === `pane-${tab}`));
-    if (tab === 'menu') refreshMenu();
-    if (tab === 'overview') loadAnalytics();
-    if (tab === 'approvals') loadApprovals();
-    if (tab === 'orders') refreshOrders();
-    if (tab === 'kitchen') loadKitchen();
-    if (tab === 'complaints') loadComplaints();
-    if (tab === 'payments') loadPayments();
-    if (tab === 'tables') loadTables();
-    if (tab === 'admin') { loadAdminData(); renderDiagram(); }
+// ==================== AUTH ====================
+function openLoginModal() {
+    document.getElementById('loginModal').style.display = 'flex';
+    document.getElementById('loginUsername').focus();
+}
+function closeLoginModal() {
+    document.getElementById('loginModal').style.display = 'none';
 }
 
-// ==================== AUTH ====================
 async function checkAuth() {
     const { ok, data } = await apiFetch('/auth/me');
-    if (ok && data.authenticated) {
-        currentUser = data.user;
-        renderAuthBar();
-        document.getElementById('staffInventoryTools').style.display = ['ADMIN', 'MANAGER'].includes(currentUser.role) ? 'block' : 'none';
-        refreshAllStaffViews();
-    } else {
-        currentUser = null;
-        renderAuthBar();
-        document.getElementById('staffInventoryTools').style.display = 'none';
-    }
+    currentUser = (ok && data.authenticated) ? data.user : null;
+    renderAuthUI();
+    if (currentUser) refreshAllStaffViews();
 }
 
-function renderAuthBar() {
-    const area = document.getElementById('authArea');
+function renderAuthUI() {
+    const side = document.getElementById('sidebarAuthArea');
+    const top = document.getElementById('topbarAuthBtn');
+    const addCard = document.getElementById('addDishCard');
+
     if (currentUser) {
-        area.innerHTML = `
-            <span class="role-pill"><i class="fa-solid fa-user-check"></i> ${escapeHtml(currentUser.username)} (${escapeHtml(currentUser.role)})</span>
-            <button class="btn btn-small" onclick="doLogout()"><i class="fa-solid fa-right-from-bracket"></i> Logout</button>
+        const init = escapeHtml((currentUser.username || 'U')[0].toUpperCase());
+        side.innerHTML = `
+            <div class="auth-user-mini">
+                <div class="auth-avatar">${init}</div>
+                <div class="auth-user-meta">
+                    <div class="auth-user-name">${escapeHtml(currentUser.username)}</div>
+                    <div class="auth-user-role">${escapeHtml(currentUser.role)}</div>
+                </div>
+                <button class="icon-btn" onclick="doLogout()" title="Sign out"><i class="fa-solid fa-right-from-bracket"></i></button>
+            </div>
         `;
+        top.innerHTML = '';
+        if (addCard) addCard.style.display = ['ADMIN', 'MANAGER'].includes(currentUser.role) ? 'block' : 'none';
     } else {
-        area.innerHTML = `<button id="openLoginBtn" class="btn btn-primary btn-small" onclick="document.getElementById('loginModal').style.display='flex'"><i class="fa-solid fa-lock"></i> Staff Login</button>`;
+        side.innerHTML = `<button class="btn btn-primary btn-block" onclick="openLoginModal()"><i class="fa-solid fa-lock"></i> Staff Login</button>`;
+        top.innerHTML = `<button class="btn btn-primary btn-sm" onclick="openLoginModal()"><i class="fa-solid fa-lock"></i> <span class="hide-sm">Staff Login</span></button>`;
+        if (addCard) addCard.style.display = 'none';
     }
 }
 
@@ -151,19 +215,19 @@ async function doLogin() {
         body: JSON.stringify({ username, password }),
     });
     if (!ok) {
-        errEl.textContent = data.detail || 'Login failed.';
+        errEl.textContent = data.detail || 'Invalid credentials.';
         errEl.style.display = 'block';
         return;
     }
     authToken = data.token;
     localStorage.setItem('aas_staff_token', authToken);
     currentUser = data.user;
-    document.getElementById('loginModal').style.display = 'none';
+    closeLoginModal();
     document.getElementById('loginPassword').value = '';
-    showToast(`Signed in as ${currentUser.username} (${currentUser.role})`);
-    renderAuthBar();
-    document.getElementById('staffInventoryTools').style.display = ['ADMIN', 'MANAGER'].includes(currentUser.role) ? 'block' : 'none';
+    showToast(`Welcome back, ${currentUser.username} (${currentUser.role})`);
+    renderAuthUI();
     refreshAllStaffViews();
+    refreshCurrentView();
 }
 
 async function doLogout() {
@@ -171,9 +235,18 @@ async function doLogout() {
     authToken = null;
     currentUser = null;
     localStorage.removeItem('aas_staff_token');
-    renderAuthBar();
-    document.getElementById('staffInventoryTools').style.display = 'none';
+    updateNavBadge('navPendingBadge', 0);
+    updateNavBadge('navSafetyBadge', 0);
+    renderAuthUI();
     showToast('Signed out.');
+    refreshCurrentView();
+}
+
+function updateNavBadge(id, count) {
+    const el = document.getElementById(id);
+    if (!el) return;
+    el.textContent = count;
+    el.classList.toggle('show', count > 0);
 }
 
 function refreshAllStaffViews() {
@@ -191,32 +264,35 @@ function refreshAllStaffViews() {
     }
 }
 
-// ==================== CUSTOMER CHAT ====================
+// ==================== CHAT ====================
 function applyQuickPrompt(text) {
-    userInput.value = text;
-    userInput.focus();
+    switchView('chat');
+    const inp = document.getElementById('userInput');
+    inp.value = text;
+    inp.focus();
 }
 
 function appendMessage(sender, htmlOrText) {
+    const area = document.getElementById('chatArea');
     const isBot = sender === 'bot';
     const div = document.createElement('div');
     div.className = `message ${isBot ? 'bot-message' : 'user-message'}`;
     div.innerHTML = `
         <div class="msg-avatar">${isBot ? '<i class="fa-solid fa-robot"></i>' : '<i class="fa-solid fa-user"></i>'}</div>
         <div class="msg-content-wrapper">
-            <div class="msg-sender">${isBot ? 'AAS Restaurant' : 'Customer'}</div>
+            <div class="msg-sender">${isBot ? 'AAS AI Concierge' : 'You'}</div>
             <div class="msg-text">${isBot ? htmlOrText : escapeHtml(htmlOrText)}</div>
         </div>
     `;
-    chatArea.appendChild(div);
-    chatArea.scrollTop = chatArea.scrollHeight;
+    area.appendChild(div);
+    area.scrollTop = area.scrollHeight;
 }
 
 async function loadThreadHistory(threadId) {
-    const welcome = `Welcome! Active session: <strong>${escapeHtml(threadId)}</strong>. I support English, Hindi, Hinglish, typo matching, dine-in tables, sandbox payments, and food-safety escalation.`;
+    const area = document.getElementById('chatArea');
+    area.innerHTML = '';
+    appendMessage('bot', `Welcome to <strong>AAS Restaurant</strong>! Active session: <code>${escapeHtml(threadId)}</code>.<br>Ask for our menu, order in <strong>English, Hindi, or Hinglish</strong>, request dine-in tables, pay via <strong>UPI QR / Cash</strong>, or report any issue.`);
     const { ok, data } = await apiFetch(`/history/${encodeURIComponent(threadId)}`);
-    chatArea.innerHTML = '';
-    appendMessage('bot', welcome);
     if (ok && Array.isArray(data.messages)) {
         data.messages.forEach(m => appendMessage(m.sender, m.sender === 'bot' ? formatBotMarkdown(m.text) : m.text));
     }
@@ -224,21 +300,25 @@ async function loadThreadHistory(threadId) {
 
 async function sendMessage() {
     if (isSending) return;
-    const text = userInput.value.trim();
+    const inp = document.getElementById('userInput');
+    const btn = document.getElementById('sendBtn');
+    const text = inp.value.trim();
     if (!text) return;
-    isSending = true;
-    sendBtn.disabled = true;
-    userInput.disabled = true;
-    appendMessage('user', text);
-    userInput.value = '';
 
+    isSending = true;
+    btn.disabled = true;
+    inp.disabled = true;
+    appendMessage('user', text);
+    inp.value = '';
+
+    const area = document.getElementById('chatArea');
     const typingId = 'typing_' + Date.now();
     const tDiv = document.createElement('div');
     tDiv.id = typingId;
     tDiv.className = 'message bot-message';
     tDiv.innerHTML = `<div class="msg-avatar"><i class="fa-solid fa-robot"></i></div><div class="msg-content-wrapper"><div class="msg-text"><div class="typing-indicator"><div class="typing-dot"></div><div class="typing-dot"></div><div class="typing-dot"></div></div></div></div>`;
-    chatArea.appendChild(tDiv);
-    chatArea.scrollTop = chatArea.scrollHeight;
+    area.appendChild(tDiv);
+    area.scrollTop = area.scrollHeight;
 
     try {
         const { ok, data } = await apiFetch('/chat', {
@@ -252,48 +332,49 @@ async function sendMessage() {
         }
         appendMessage('bot', formatBotMarkdown(data.response || ''));
         if (data.requires_manager) {
-            appendMessage('bot', `<strong>⚠️ System Alert:</strong> Order #${data.order_id} submitted for Manager HITL approval.`);
+            appendMessage('bot', `<strong>⚠️ HITL Approval Required:</strong> Order #${data.order_id} has been sent to the Manager Approvals queue.`);
         }
         refreshMenu();
         refreshCustomerOrders();
         loadTables();
         if (currentUser) refreshAllStaffViews();
-    } catch (e) {
+    } catch (_) {
         document.getElementById(typingId)?.remove();
-        appendMessage('bot', '❌ Network error.');
+        appendMessage('bot', '❌ Network error. Please try again.');
     } finally {
         isSending = false;
-        sendBtn.disabled = false;
-        userInput.disabled = false;
-        userInput.focus();
+        btn.disabled = false;
+        inp.disabled = false;
+        inp.focus();
     }
 }
 
+// ==================== CUSTOMER ORDERS & PAYMENT MODAL ====================
 async function refreshCustomerOrders() {
     const el = document.getElementById('customerOrdersList');
     const { ok, data } = await apiFetch(`/my-orders/${encodeURIComponent(currentThreadId)}`);
     if (!ok || !data.orders || data.orders.length === 0) {
-        el.innerHTML = '<div style="font-size:0.75rem;color:var(--text-muted);">No orders in this session yet.</div>';
+        el.innerHTML = emptyBox('fa-bag-shopping', 'No orders in this session yet.');
         return;
     }
     el.innerHTML = data.orders.map(o => `
-        <div class="mini-order-item">
-            <div>
-                <strong>#${o.order_id}</strong> ${statusBadge(o.status)} ${statusBadge(o.payment_status)}
-                <div style="color:var(--text-muted);font-size:0.72rem;">${o.items.map(i => `${escapeHtml(i.name)} x${i.qty}`).join(', ')} • <strong>${money(o.final_total || o.total_price)}</strong>${o.table_number ? ` • Table ${escapeHtml(o.table_number)}` : ''}</div>
+        <div class="mini-order-card">
+            <div class="op-top">
+                <strong>Order #${o.order_id} • ${money(o.final_total || o.total_price)}</strong>
+                <div style="display:flex;gap:4px;flex-wrap:wrap;">${statusBadge(o.status)} ${statusBadge(o.payment_status)}</div>
             </div>
-            <div style="display:flex;gap:4px;flex-wrap:wrap;">
+            <div class="muted-xs">${o.items.map(i => `${escapeHtml(i.name)} ×${i.qty}`).join(', ')}${o.table_number ? ` • Table ${escapeHtml(o.table_number)}` : ` • ${escapeHtml(o.order_type || '')}`}</div>
+            <div style="display:flex;gap:6px;flex-wrap:wrap;">
                 ${o.payment_status !== 'PAID' && !['CANCELLED', 'REJECTED'].includes(o.status) ? `
-                    <button class="btn btn-primary btn-small" onclick="openUpiQrPayment(${o.order_id})"><i class="fa-solid fa-qrcode"></i> Pay Online (UPI)</button>
-                    <button class="btn btn-success btn-small" onclick="selectCashAtCounter(${o.order_id})"><i class="fa-solid fa-money-bill-wave"></i> Cash at Counter</button>
+                    <button class="btn btn-primary btn-sm" onclick="openUpiQrPayment(${o.order_id})"><i class="fa-solid fa-qrcode"></i> Pay UPI QR</button>
+                    <button class="btn btn-success btn-sm" onclick="selectCashAtCounter(${o.order_id})"><i class="fa-solid fa-money-bill-wave"></i> Cash</button>
                 ` : ''}
-                ${!['CANCELLED', 'COMPLETED', 'DELIVERED', 'SERVED', 'REJECTED'].includes(o.status) ? `<button class="btn btn-danger btn-small" onclick="customerCancel(${o.order_id})">Cancel</button>` : ''}
+                ${!['CANCELLED', 'COMPLETED', 'DELIVERED', 'SERVED', 'REJECTED'].includes(o.status) ? `<button class="btn btn-danger btn-sm" onclick="customerCancel(${o.order_id})">Cancel</button>` : ''}
             </div>
         </div>
     `).join('');
 }
 
-let _qrExpiryTimer = null;
 function closePaymentModal() {
     clearInterval(_qrExpiryTimer);
     document.getElementById('paymentModal').style.display = 'none';
@@ -308,10 +389,7 @@ async function openUpiQrPayment(orderId) {
         method: 'POST',
         body: JSON.stringify({ order_id: orderId, thread_id: currentThreadId }),
     });
-    if (!ok) {
-        showToast(data.detail || 'Could not generate UPI QR', true);
-        return;
-    }
+    if (!ok) return showToast(data.detail || 'Could not generate UPI QR', true);
     const p = data.payment;
     const links = data.app_links || {};
     const vpa = p.vpa || 'mohammadali8587@sbi';
@@ -319,35 +397,34 @@ async function openUpiQrPayment(orderId) {
 
     document.getElementById('payModalTitle').innerHTML = `<i class="fa-solid fa-qrcode"></i> Pay Order #${orderId} — ${money(p.amount)}`;
     document.getElementById('payModalBody').innerHTML = `
-        <div style="font-size:0.84rem;color:var(--text-muted);">Scan with <strong>GPay, PhonePe, Paytm, BHIM</strong> or any UPI app</div>
-        <div class="qr-box">
-            <img src="${escapeHtml(data.qr_url)}?t=${Date.now()}" alt="Dynamic UPI QR Code">
-        </div>
-        <div><strong>${escapeHtml(payee)}</strong></div>
+        <p class="muted-xs">Scan using <strong>GPay, PhonePe, Paytm, BHIM</strong> or any UPI app</p>
+        <div class="qr-box"><img src="${escapeHtml(data.qr_url)}?t=${Date.now()}" alt="Dynamic UPI QR"></div>
+        <div style="font-weight:700;">${escapeHtml(payee)}</div>
         <div class="upi-id-pill">
             <code>${escapeHtml(vpa)}</code>
-            <button class="btn btn-small" onclick="copyText('${escapeHtml(vpa)}', 'UPI ID')"><i class="fa-regular fa-copy"></i></button>
+            <button class="icon-btn" style="width:26px;height:26px;" onclick="copyText('${escapeHtml(vpa)}', 'UPI ID')"><i class="fa-regular fa-copy"></i></button>
         </div>
-        <div style="font-size:0.76rem;color:var(--text-muted);">Ref: <code>${escapeHtml(p.transaction_ref)}</code> • Expires in: <strong id="qrTimer">--:--</strong></div>
+        <div class="muted-xs" style="margin-top:4px;">Ref: <code>${escapeHtml(p.transaction_ref)}</code> • Expires in <strong id="qrTimer">--:--</strong></div>
         <div class="upi-apps-row">
-            <a class="btn btn-primary btn-small" href="${escapeHtml(links.gpay || links.upi)}">Google Pay</a>
-            <a class="btn btn-primary btn-small" href="${escapeHtml(links.phonepe || links.upi)}">PhonePe</a>
-            <a class="btn btn-primary btn-small" href="${escapeHtml(links.paytm || links.upi)}">Paytm</a>
-            <a class="btn btn-success btn-small" href="${escapeHtml(links.upi || '#')}">Any UPI / BHIM</a>
+            <a class="btn btn-primary btn-sm" href="${escapeHtml(links.gpay || links.upi)}">Google Pay</a>
+            <a class="btn btn-primary btn-sm" href="${escapeHtml(links.phonepe || links.upi)}">PhonePe</a>
+            <a class="btn btn-primary btn-sm" href="${escapeHtml(links.paytm || links.upi)}">Paytm</a>
+            <a class="btn btn-success btn-sm" href="${escapeHtml(links.upi || '#')}">Any UPI / BHIM</a>
         </div>
         <div class="pay-warning">
-            <i class="fa-solid fa-shield-halved"></i> <strong>Important:</strong> Screenshots or claims are NOT accepted as proof. After paying exact <strong>${money(p.amount)}</strong>, enter your 12-digit UTR below. Order marks <strong>PAID</strong> once our manager verifies the credit in the bank account.
+            <i class="fa-solid fa-shield-halved"></i> <strong>Payment Protection:</strong> Screenshots or claims are never accepted as proof. Enter your 12-digit UTR after paying exact <strong>${money(p.amount)}</strong>; order marks <strong>PAID</strong> only after our manager verifies bank receipt.
         </div>
-        <div style="display:flex;gap:6px;margin-top:8px;">
-            <input type="text" id="utrInput" class="note-input" placeholder="Enter 12-digit UPI UTR / Ref No.">
-            <button class="btn btn-success btn-small" onclick="submitUtr(${p.payment_id})">Submit UTR</button>
+        <div style="display:flex;gap:8px;margin-top:10px;">
+            <input type="text" id="utrInput" class="input-field" placeholder="12-digit UPI UTR / Ref No.">
+            <button class="btn btn-success btn-sm" onclick="submitUtr(${p.payment_id})">Submit UTR</button>
         </div>
-        <button class="btn btn-small" style="width:100%;margin-top:8px;" onclick="selectCashAtCounter(${orderId})"><i class="fa-solid fa-money-bill-wave"></i> Prefer Cash? Pay at Counter</button>
+        <button class="btn btn-ghost btn-block btn-sm" style="margin-top:10px;" onclick="selectCashAtCounter(${orderId})">
+            <i class="fa-solid fa-money-bill-wave"></i> Prefer Cash? Pay at Counter
+        </button>
     `;
     document.getElementById('paymentModal').style.display = 'flex';
     refreshCustomerOrders();
 
-    // Live expiry countdown
     clearInterval(_qrExpiryTimer);
     if (p.expires_at) {
         const expMs = new Date(p.expires_at).getTime();
@@ -355,9 +432,7 @@ async function openUpiQrPayment(orderId) {
             const left = Math.max(0, Math.floor((expMs - Date.now()) / 1000));
             const el = document.getElementById('qrTimer');
             if (!el) return clearInterval(_qrExpiryTimer);
-            const m = String(Math.floor(left / 60)).padStart(2, '0');
-            const s = String(left % 60).padStart(2, '0');
-            el.textContent = left > 0 ? `${m}:${s}` : 'EXPIRED';
+            el.textContent = left > 0 ? `${String(Math.floor(left / 60)).padStart(2, '0')}:${String(left % 60).padStart(2, '0')}` : 'EXPIRED';
             if (left === 0) clearInterval(_qrExpiryTimer);
         };
         tick();
@@ -390,12 +465,12 @@ async function selectCashAtCounter(orderId) {
     document.getElementById('payModalTitle').innerHTML = `<i class="fa-solid fa-money-bill-wave"></i> Pay Cash at Counter`;
     document.getElementById('payModalBody').innerHTML = `
         <div class="cash-box">
-            <strong>Order #${orderId}</strong> — Amount Due: <strong>${money(p.amount)}</strong><br>
+            <strong>Order #${orderId}</strong> • Amount Due: <strong>${money(p.amount)}</strong><br>
             Reference: <code>${escapeHtml(p.transaction_ref)}</code><br><br>
-            Please visit the <strong>AAS Restaurant Counter</strong>, share your Order ID <strong>#${orderId}</strong>, and pay <strong>${money(p.amount)}</strong> in cash.<br><br>
-            <em>Status stays <strong>CASH_DUE_AT_COUNTER</strong> until our staff collects and confirms your payment.</em>
+            Please visit the <strong>AAS Restaurant Counter</strong>, share Order ID <strong>#${orderId}</strong>, and pay <strong>${money(p.amount)}</strong> in cash.<br><br>
+            <em>Status stays <strong>CASH DUE AT COUNTER</strong> until our staff confirms cash collection.</em>
         </div>
-        <button class="btn btn-primary" style="width:100%;" onclick="closePaymentModal()">Got It</button>
+        <button class="btn btn-primary btn-block" onclick="closePaymentModal()">Got It</button>
     `;
     document.getElementById('paymentModal').style.display = 'flex';
     refreshCustomerOrders();
@@ -414,46 +489,145 @@ async function customerCancel(orderId) {
     if (currentUser) refreshAllStaffViews();
 }
 
-// ==================== MENU & INVENTORY ====================
+// ==================== MENU CARDS & INVENTORY ====================
 async function refreshMenu() {
-    const tbody = document.getElementById('inventoryBody');
     const { ok, data } = await apiFetch('/menu?include_inactive=true');
     if (!ok) return;
-    const isMgr = currentUser && ['MANAGER', 'ADMIN'].includes(currentUser.role);
-    tbody.innerHTML = (data.menu || []).map(item => {
-        const stockBadge = item.is_quarantined
-            ? '<span class="badge badge-danger">QUARANTINED</span>'
-            : (item.available_qty > item.reorder_level
-                ? `<span class="badge badge-ok">${item.available_qty} In Stock</span>`
-                : (item.available_qty > 0 ? `<span class="badge badge-warn">${item.available_qty} Low</span>` : '<span class="badge badge-danger">Out</span>'));
-        const actions = isMgr
-            ? `<button class="btn btn-small ${item.is_quarantined ? 'btn-success' : 'btn-danger'}" onclick="toggleQuarantine(${item.item_id}, ${!item.is_quarantined})">${item.is_quarantined ? 'Release' : 'Quarantine'}</button>
-               <button class="btn btn-small btn-warning" onclick="recordWastePrompt(${item.item_id}, '${escapeHtml(item.name).replace(/'/g, '')}')">Waste</button>`
-            : '<span style="color:var(--text-muted);font-size:0.72rem;">View</span>';
-        return `
-            <tr>
-                <td><strong>${escapeHtml(item.name)}</strong><div style="font-size:0.7rem;color:var(--text-muted);">${escapeHtml(item.description || '')}</div></td>
-                <td>${escapeHtml(item.category || 'Main')}</td>
-                <td>${money(item.price)}<div style="font-size:0.68rem;color:var(--text-muted);">Cost: ${money(item.cost_price || 0)}</div></td>
-                <td>${stockBadge}</td>
-                <td>${item.is_active ? 'Active' : 'Inactive'}</td>
-                <td>${actions}</td>
-            </tr>
-        `;
-    }).join('');
+    cachedMenu = data.menu || [];
 
-    if (currentUser) {
-        const tx = await apiFetch('/inventory/transactions?limit=25');
-        const list = document.getElementById('inventoryTxList');
-        if (tx.ok && list) {
-            list.innerHTML = (tx.data.transactions || []).map(t => `
-                <div class="compact-row">
-                    <span><strong>${escapeHtml(t.tx_type)}</strong> • ${escapeHtml(t.item_name)} (${t.change_qty >= 0 ? '+' : ''}${t.change_qty} → ${t.balance_after})</span>
-                    <span style="color:var(--text-muted);">${escapeHtml(t.reason || '')} • ${escapeHtml(t.actor)}</span>
+    // Chat popular dishes widget
+    const quickEl = document.getElementById('chatQuickMenu');
+    if (quickEl) {
+        quickEl.innerHTML = cachedMenu.filter(i => i.is_active && !i.is_quarantined && i.available_qty > 0).slice(0, 5).map(i => `
+            <div class="mini-menu-row">
+                <div style="display:flex;align-items:center;gap:9px;min-width:0;">
+                    <span style="font-size:1.3rem;">${dishEmoji(i.name, i.category)}</span>
+                    <div style="min-width:0;">
+                        <div style="font-size:0.83rem;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${escapeHtml(i.name)}</div>
+                        <div class="muted-xs">${money(i.price)} • ${i.available_qty} left</div>
+                    </div>
                 </div>
-            `).join('') || '<div class="empty-state">No inventory movements yet.</div>';
+                <button class="btn btn-ghost btn-sm" onclick="applyQuickPrompt('I want 1 ${escapeHtml(i.name).replace(/'/g, '')}')">Order</button>
+            </div>
+        `).join('') || emptyBox('fa-utensils', 'Menu is empty.');
+    }
+
+    // Category filter pills
+    const cats = ['ALL', ...new Set(cachedMenu.map(i => i.category || 'Main'))];
+    const filterEl = document.getElementById('menuCategoryFilters');
+    if (filterEl) {
+        filterEl.innerHTML = cats.map(c => `<button class="filter-pill ${selectedMenuCat === c ? 'active' : ''}" onclick="setMenuCategory('${escapeHtml(c).replace(/'/g, '')}')">${escapeHtml(c)}</button>`).join('');
+    }
+    filterMenuCards();
+
+    // Inventory table
+    const tbody = document.getElementById('inventoryBody');
+    const isMgr = currentUser && ['MANAGER', 'ADMIN'].includes(currentUser.role);
+    if (tbody) {
+        tbody.innerHTML = cachedMenu.map(item => {
+            const stockB = item.is_quarantined
+                ? '<span class="badge badge-danger">Quarantined</span>'
+                : item.available_qty > item.reorder_level
+                    ? `<span class="badge badge-ok">${item.available_qty} in stock</span>`
+                    : item.available_qty > 0
+                        ? `<span class="badge badge-warn">${item.available_qty} low</span>`
+                        : '<span class="badge badge-danger">Out of stock</span>';
+            const acts = isMgr
+                ? `<div style="display:flex;gap:6px;">
+                    <button class="btn btn-sm ${item.is_quarantined ? 'btn-success' : 'btn-danger'}" onclick="toggleQuarantine(${item.item_id}, ${!item.is_quarantined})">${item.is_quarantined ? 'Release' : 'Quarantine'}</button>
+                    <button class="btn btn-sm btn-warning" onclick="recordWastePrompt(${item.item_id}, '${escapeHtml(item.name).replace(/'/g, '')}')">Waste</button>
+                   </div>`
+                : '<span class="muted-xs">Read-only</span>';
+            return `
+                <tr>
+                    <td><strong>${dishEmoji(item.name, item.category)} ${escapeHtml(item.name)}</strong><span class="muted-xs">${escapeHtml(item.description || '')}</span></td>
+                    <td>${escapeHtml(item.category || 'Main')}</td>
+                    <td><strong>${money(item.price)}</strong></td>
+                    <td style="color:var(--text-muted);">${money(item.cost_price || 0)}</td>
+                    <td>${stockB}</td>
+                    <td>${item.is_active ? statusBadge('AVAILABLE').replace('AVAILABLE', 'ACTIVE') : '<span class="badge badge-danger">Inactive</span>'}</td>
+                    <td>${acts}</td>
+                </tr>
+            `;
+        }).join('');
+    }
+
+    // Inventory ledger
+    const txBody = document.getElementById('inventoryTxBody');
+    if (txBody) {
+        if (!currentUser) {
+            txBody.innerHTML = `<tr><td colspan="6">${emptyBox('fa-lock', 'Sign in as staff to view inventory movements.')}</td></tr>`;
+        } else {
+            const tx = await apiFetch('/inventory/transactions?limit=30');
+            txBody.innerHTML = (tx.ok && tx.data.transactions && tx.data.transactions.length)
+                ? tx.data.transactions.map(t => `
+                    <tr>
+                        <td>${statusBadge(t.tx_type)}</td>
+                        <td><strong>${escapeHtml(t.item_name)}</strong></td>
+                        <td style="color:${t.change_qty >= 0 ? 'var(--emerald)' : '#fda4af'};font-weight:700;">${t.change_qty >= 0 ? '+' : ''}${t.change_qty}</td>
+                        <td>${t.balance_after}</td>
+                        <td style="color:var(--text-muted);">${escapeHtml(t.reason || '')}</td>
+                        <td>${escapeHtml(t.actor)}</td>
+                    </tr>
+                `).join('')
+                : `<tr><td colspan="6">${emptyBox('fa-clock-rotate-left', 'No inventory movements yet.')}</td></tr>`;
         }
     }
+}
+
+function setMenuCategory(cat) {
+    selectedMenuCat = cat;
+    document.querySelectorAll('#menuCategoryFilters .filter-pill').forEach(p => p.classList.toggle('active', p.textContent === cat));
+    filterMenuCards();
+}
+
+function filterMenuCards() {
+    const grid = document.getElementById('menuCardGrid');
+    if (!grid) return;
+    const q = (document.getElementById('menuSearchInput')?.value || '').toLowerCase().trim();
+    const list = cachedMenu.filter(i => {
+        if (!i.is_active) return false;
+        if (selectedMenuCat !== 'ALL' && (i.category || 'Main') !== selectedMenuCat) return false;
+        if (q && !`${i.name} ${i.category} ${i.description}`.toLowerCase().includes(q)) return false;
+        return true;
+    });
+    if (!list.length) {
+        grid.innerHTML = emptyBox('fa-magnifying-glass', 'No matching dishes found.');
+        return;
+    }
+    grid.innerHTML = list.map(i => {
+        const pct = Math.min(100, Math.round((i.available_qty / 30) * 100));
+        const fillCls = i.available_qty <= 0 ? 'empty' : (i.available_qty <= i.reorder_level ? 'low' : '');
+        const badge = i.is_quarantined
+            ? '<span class="badge badge-danger">Quarantined</span>'
+            : i.available_qty <= 0
+                ? '<span class="badge badge-danger">Sold Out</span>'
+                : i.available_qty <= i.reorder_level
+                    ? '<span class="badge badge-warn">Low Stock</span>'
+                    : '<span class="badge badge-ok">Available</span>';
+        return `
+            <div class="dish-card">
+                <div class="dish-banner ${catClass(i.category)}">
+                    <span class="dish-emoji">${dishEmoji(i.name, i.category)}</span>
+                    ${badge}
+                </div>
+                <div class="dish-body">
+                    <div class="dish-title-row">
+                        <span class="dish-name">${escapeHtml(i.name)}</span>
+                        <span class="dish-price">${money(i.price)}</span>
+                    </div>
+                    <p class="dish-desc">${escapeHtml(i.description || 'Freshly prepared at AAS Restaurant.')}</p>
+                    <div class="stock-bar-wrap">
+                        <div class="stock-bar-meta"><span>${escapeHtml(i.category || 'Main')}</span><span>${i.available_qty} left</span></div>
+                        <div class="stock-track"><div class="stock-fill ${fillCls}" style="width:${pct}%;"></div></div>
+                    </div>
+                    <button class="btn btn-primary btn-sm btn-block" ${i.is_quarantined || i.available_qty <= 0 ? 'disabled' : ''} onclick="applyQuickPrompt('I want 1 ${escapeHtml(i.name).replace(/'/g, '')}')">
+                        <i class="fa-solid fa-plus"></i> Order via AI
+                    </button>
+                </div>
+            </div>
+        `;
+    }).join('');
 }
 
 async function addMenuItemUI() {
@@ -466,14 +640,11 @@ async function addMenuItemUI() {
     };
     const { ok, data } = await apiFetch('/menu', { method: 'POST', body: JSON.stringify(body) });
     showToast(data.message || data.detail || 'Done', !ok);
-    if (ok) {
-        document.getElementById('newItemName').value = '';
-        refreshMenu();
-    }
+    if (ok) { document.getElementById('newItemName').value = ''; refreshMenu(); }
 }
 
 async function toggleQuarantine(itemId, q) {
-    const reason = prompt(`Reason to ${q ? 'quarantine (stop serving)' : 'release'} item #${itemId}?`, q ? 'Food safety inspection' : 'Inspection cleared');
+    const reason = prompt(`Reason to ${q ? 'quarantine (stop serving)' : 'release'} item #${itemId}?`, q ? 'Food safety inspection' : 'Cleared');
     if (!reason) return;
     const { ok, data } = await apiFetch(`/menu/${itemId}/quarantine`, { method: 'POST', body: JSON.stringify({ quarantined: q, reason }) });
     showToast(data.message || data.detail, !ok);
@@ -494,109 +665,130 @@ async function recordWastePrompt(itemId, name) {
 async function loadAnalytics() {
     const el = document.getElementById('analyticsContainer');
     const { ok, data } = await apiFetch('/analytics');
-    if (!ok) {
-        el.innerHTML = `<div class="empty-state">${escapeHtml(data.detail || 'Manager/Admin login required.')}</div>`;
-        return;
-    }
+    if (!ok) { el.innerHTML = emptyBox('fa-lock', escapeHtml(data.detail || 'Sign in as Manager or Admin to view verified P&L analytics.')); return; }
+
+    const kpis = [
+        { label: "Today's Revenue", val: money(data.today_revenue), icon: 'fa-indian-rupee-sign', tone: 'green' },
+        { label: 'Net Verified Revenue', val: money(data.net_revenue), icon: 'fa-sack-dollar', tone: 'green' },
+        { label: 'Est. Gross Profit', val: money(data.estimated_profit), icon: 'fa-chart-line', tone: 'purple' },
+        { label: 'Food Cost %', val: `${data.food_cost_percent}%`, icon: 'fa-percent', tone: 'sky' },
+        { label: 'Tax Collected', val: money(data.tax_collected), icon: 'fa-landmark', tone: 'purple' },
+        { label: 'Refunds Issued', val: money(data.refund_amount), icon: 'fa-rotate-left', tone: 'red' },
+        { label: 'Outstanding Unpaid', val: money(data.outstanding_payment_amount), icon: 'fa-hourglass-half', tone: 'amber' },
+        { label: 'Paid Orders', val: data.paid_orders, icon: 'fa-circle-check', tone: 'green' },
+        { label: 'Pending Orders', val: data.pending_orders, icon: 'fa-clock', tone: 'amber' },
+        { label: 'Cancelled Orders', val: data.cancelled_orders, icon: 'fa-ban', tone: 'red' },
+        { label: 'Food Waste Units', val: data.food_waste_units, icon: 'fa-trash', tone: 'amber' },
+        { label: 'Open Safety Incidents', val: data.open_food_safety_incidents, icon: 'fa-shield-virus', tone: data.open_food_safety_incidents > 0 ? 'red' : 'green' },
+    ];
+
+    updateNavBadge('navSafetyBadge', data.open_food_safety_incidents || 0);
+
+    const maxQty = Math.max(1, ...(data.best_sellers || []).map(b => b.total_qty));
+    const sellersHtml = (data.best_sellers || []).length
+        ? data.best_sellers.map(b => `
+            <div class="seller-row">
+                <div class="seller-row-top"><span><strong>${escapeHtml(b.item_name)}</strong></span><span>${b.total_qty} sold • ${money(b.sales)}</span></div>
+                <div class="stock-track"><div class="stock-fill" style="width:${Math.round((b.total_qty / maxQty) * 100)}%;background:var(--primary-gradient);"></div></div>
+            </div>
+        `).join('')
+        : emptyBox('fa-chart-simple', 'No sales data recorded yet.');
+
+    const alertsHtml = (data.suspicious_alerts || []).length
+        ? data.suspicious_alerts.map(a => `<div class="op-note" style="margin-bottom:8px;">${statusBadge(a.severity)} ${escapeHtml(a.message)}</div>`).join('')
+        : emptyBox('fa-shield-check', 'No suspicious activity or critical alerts.');
+
     el.innerHTML = `
-        <div class="metric-card"><div class="metric-label">Today Revenue</div><div class="metric-value green">${money(data.today_revenue)}</div></div>
-        <div class="metric-card"><div class="metric-label">Net Verified Revenue</div><div class="metric-value green">${money(data.net_revenue)}</div></div>
-        <div class="metric-card"><div class="metric-label">Est. Gross Profit</div><div class="metric-value green">${money(data.estimated_profit)}</div></div>
-        <div class="metric-card"><div class="metric-label">Tax Collected</div><div class="metric-value">${money(data.tax_collected)}</div></div>
-        <div class="metric-card"><div class="metric-label">Refunds</div><div class="metric-value red">${money(data.refund_amount)}</div></div>
-        <div class="metric-card"><div class="metric-label">Outstanding Unpaid</div><div class="metric-value amber">${money(data.outstanding_payment_amount)}</div></div>
-        <div class="metric-card"><div class="metric-label">Food Cost %</div><div class="metric-value">${data.food_cost_percent}%</div></div>
-        <div class="metric-card"><div class="metric-label">Paid Orders</div><div class="metric-value">${data.paid_orders}</div></div>
-        <div class="metric-card"><div class="metric-label">Pending Orders</div><div class="metric-value amber">${data.pending_orders}</div></div>
-        <div class="metric-card"><div class="metric-label">Cancelled Orders</div><div class="metric-value red">${data.cancelled_orders}</div></div>
-        <div class="metric-card"><div class="metric-label">Food Waste Units</div><div class="metric-value amber">${data.food_waste_units}</div></div>
-        <div class="metric-card"><div class="metric-label">Open Safety Incidents</div><div class="metric-value ${data.open_food_safety_incidents > 0 ? 'red' : 'green'}">${data.open_food_safety_incidents}</div></div>
+        <div class="kpi-grid">
+            ${kpis.map(k => `
+                <div class="kpi-card">
+                    <div><div class="kpi-label">${k.label}</div><div class="kpi-val">${k.val}</div></div>
+                    <div class="kpi-icon ${k.tone}"><i class="fa-solid ${k.icon}"></i></div>
+                </div>
+            `).join('')}
+        </div>
+        <div class="two-col-grid">
+            <div class="card"><div class="card-header"><h3><i class="fa-solid fa-trophy"></i> Best-Selling Items</h3></div><div class="card-body">${sellersHtml}</div></div>
+            <div class="card"><div class="card-header"><h3><i class="fa-solid fa-bell"></i> Risk &amp; Safety Alerts</h3></div><div class="card-body">${alertsHtml}</div></div>
+        </div>
     `;
-    if (data.suspicious_alerts && data.suspicious_alerts.length) {
-        el.innerHTML += `<div style="grid-column:1/-1;" class="op-card critical"><strong>🚨 Alerts</strong>${data.suspicious_alerts.map(a => `<div>${statusBadge(a.severity)} ${escapeHtml(a.message)}</div>`).join('')}</div>`;
-    }
-    if (data.best_sellers && data.best_sellers.length) {
-        el.innerHTML += `<div style="grid-column:1/-1;" class="op-card"><strong>🏆 Best Sellers</strong>${data.best_sellers.map(b => `<div class="compact-row"><span>${escapeHtml(b.item_name)}</span><span>${b.total_qty} sold (${money(b.sales)})</span></div>`).join('')}</div>`;
-    }
 }
 
 // ==================== APPROVALS (HITL) ====================
 async function loadApprovals() {
     const queue = document.getElementById('hitlQueue');
-    const hist = document.getElementById('allApprovalsList');
-    const badge = document.getElementById('tabPendingBadge');
+    const tbody = document.getElementById('allApprovalsBody');
     const [ordRes, appRes] = await Promise.all([apiFetch('/orders'), apiFetch('/approvals?status=ALL')]);
     if (!ordRes.ok || !appRes.ok) {
-        queue.innerHTML = `<div class="empty-state">${escapeHtml((appRes.data && appRes.data.detail) || 'Manager/Admin login required.')}</div>`;
+        queue.innerHTML = emptyBox('fa-lock', 'Sign in as Manager or Admin to review HITL approvals.');
+        tbody.innerHTML = '';
         return;
     }
 
     const pendingOrders = (ordRes.data.orders || []).filter(o => o.status === 'PENDING_APPROVAL');
-    const nonOrderApprovals = (appRes.data.approvals || []).filter(a => a.status === 'PENDING' && a.action_type !== 'ORDER_APPROVAL');
-    badge.textContent = pendingOrders.length + nonOrderApprovals.length;
+    const nonOrder = (appRes.data.approvals || []).filter(a => a.status === 'PENDING' && a.action_type !== 'ORDER_APPROVAL');
+    updateNavBadge('navPendingBadge', pendingOrders.length + nonOrder.length);
 
-    let html = '';
+    let cards = '';
     pendingOrders.forEach(o => {
-        const itemsHtml = o.items.map(i => `
-            <label style="display:flex;align-items:center;gap:6px;font-size:0.82rem;">
-                <input type="checkbox" class="hitl-check-${o.order_id}" value="${escapeHtml(i.name)}" checked>
-                ${escapeHtml(i.name)} x${i.qty}
-            </label>
-        `).join('');
-        html += `
+        const boxes = o.items.map(i => `<label class="check-item"><input type="checkbox" class="hitl-check-${o.order_id}" value="${escapeHtml(i.name)}" checked><span>${escapeHtml(i.name)} <strong>×${i.qty}</strong></span></label>`).join('');
+        cards += `
             <div class="op-card pending">
-                <div class="op-card-header">
-                    <strong>Order #${o.order_id} • ${money(o.final_total)} (${escapeHtml(o.order_type)}${o.table_number ? ` ${escapeHtml(o.table_number)}` : ''})</strong>
+                <div class="op-top">
+                    <div><div class="op-title">Order #${o.order_id} • ${money(o.final_total)}</div><div class="op-sub">${escapeHtml(o.order_type)}${o.table_number ? ` • Table ${escapeHtml(o.table_number)}` : ''} • ${escapeHtml(o.customer_thread_id)}</div></div>
                     ${statusBadge('PENDING_APPROVAL')}
                 </div>
-                <div style="font-size:0.78rem;color:var(--text-muted);">Session: ${escapeHtml(o.customer_thread_id)} | Subtotal: ${money(o.subtotal)} + Tax: ${money(o.tax_amount)}</div>
-                ${itemsHtml}
-                <input class="note-input" id="note-${o.order_id}" placeholder="Manager remarks...">
+                <div style="display:flex;flex-direction:column;gap:5px;">${boxes}</div>
+                <div class="muted-xs">Subtotal ${money(o.subtotal)} + Tax ${money(o.tax_amount)}</div>
+                <input class="note-input" id="note-${o.order_id}" placeholder="Optional manager remarks...">
                 <div class="op-actions">
-                    <button class="btn btn-danger btn-small" onclick="decideOrder(${o.order_id}, 'reject')">Reject All</button>
-                    <button class="btn btn-success btn-small" onclick="approveOrderWithSelection(${o.order_id})">Approve Selected</button>
+                    <button class="btn btn-danger btn-sm" onclick="decideOrder(${o.order_id}, 'reject')"><i class="fa-solid fa-xmark"></i> Reject All</button>
+                    <button class="btn btn-success btn-sm" onclick="approveOrderWithSelection(${o.order_id})"><i class="fa-solid fa-check"></i> Approve Selected</button>
                 </div>
             </div>
         `;
     });
 
-    nonOrderApprovals.forEach(a => {
-        html += `
+    nonOrder.forEach(a => {
+        cards += `
             <div class="op-card ${a.risk_level === 'CRITICAL' ? 'critical' : 'pending'}">
-                <div class="op-card-header">
-                    <strong>#${a.approval_id} ${escapeHtml(a.action_type)} (${escapeHtml(a.entity_type)} #${a.entity_id})</strong>
+                <div class="op-top">
+                    <div><div class="op-title">#${a.approval_id} ${escapeHtml(a.action_type.replace(/_/g, ' '))}</div><div class="op-sub">${escapeHtml(a.entity_type)} #${a.entity_id} • ${money(a.order_amount)}</div></div>
                     ${statusBadge(a.risk_level)}
                 </div>
-                <div style="font-size:0.8rem;">${escapeHtml(a.reason)}</div>
-                <div style="font-size:0.76rem;color:var(--info);">AI Recommendation: ${escapeHtml(a.ai_recommendation)}</div>
+                <div class="op-items">${escapeHtml(a.reason)}</div>
+                <div class="op-callout"><i class="fa-solid fa-robot"></i> ${escapeHtml(a.ai_recommendation)}</div>
                 <input class="note-input" id="gen-note-${a.approval_id}" placeholder="Manager remarks...">
                 <div class="op-actions">
-                    <button class="btn btn-danger btn-small" onclick="decideGeneric(${a.approval_id}, 'reject')">Reject</button>
-                    <button class="btn btn-success btn-small" onclick="decideGeneric(${a.approval_id}, 'approve')">Approve</button>
+                    <button class="btn btn-danger btn-sm" onclick="decideGeneric(${a.approval_id}, 'reject')">Reject</button>
+                    <button class="btn btn-success btn-sm" onclick="decideGeneric(${a.approval_id}, 'approve')">Approve</button>
                 </div>
             </div>
         `;
     });
 
-    queue.innerHTML = html || '<div class="empty-state">No pending manager approvals.</div>';
-    hist.innerHTML = (appRes.data.approvals || []).slice(0, 20).map(a => `
-        <div class="compact-row">
-            <span><strong>#${a.approval_id}</strong> ${escapeHtml(a.action_type)} (${escapeHtml(a.entity_type)} #${a.entity_id})</span>
-            <span>${statusBadge(a.status)} ${escapeHtml(a.decided_by || '')}</span>
-        </div>
-    `).join('');
+    queue.innerHTML = cards || emptyBox('fa-circle-check', 'All caught up! No pending manager approvals.');
+    tbody.innerHTML = (appRes.data.approvals || []).slice(0, 25).map(a => `
+        <tr>
+            <td><strong>#${a.approval_id}</strong></td>
+            <td>${escapeHtml(a.action_type)}</td>
+            <td>${escapeHtml(a.entity_type)} #${a.entity_id}</td>
+            <td>${statusBadge(a.risk_level)}</td>
+            <td>${statusBadge(a.status)}</td>
+            <td>${escapeHtml(a.decided_by || '—')}</td>
+            <td style="color:var(--text-muted);">${escapeHtml(a.remarks || '—')}</td>
+        </tr>
+    `).join('') || `<tr><td colspan="7">${emptyBox('fa-clock', 'No approval records yet.')}</td></tr>`;
 }
 
 async function approveOrderWithSelection(orderId) {
     const boxes = document.querySelectorAll(`.hitl-check-${orderId}`);
     const checked = [];
     boxes.forEach(b => { if (b.checked) checked.push(b.value); });
-    if (checked.length === 0) return showToast('Select at least 1 item or click Reject All', true);
+    if (!checked.length) return showToast('Select at least 1 item or click Reject All', true);
     const note = (document.getElementById(`note-${orderId}`)?.value || '').trim();
     const url = checked.length === boxes.length ? '/approve' : '/partial-approve';
-    const body = checked.length === boxes.length
-        ? { order_id: orderId, decision: 'approve', note }
-        : { order_id: orderId, approved_items: checked, note };
+    const body = checked.length === boxes.length ? { order_id: orderId, decision: 'approve', note } : { order_id: orderId, approved_items: checked, note };
     const { ok, data } = await apiFetch(url, { method: 'POST', body: JSON.stringify(body) });
     showToast(ok ? `Order #${orderId} approved!` : (data.detail || 'Approval failed'), !ok);
     refreshAllStaffViews();
@@ -606,7 +798,7 @@ async function approveOrderWithSelection(orderId) {
 async function decideOrder(orderId, decision) {
     const note = (document.getElementById(`note-${orderId}`)?.value || '').trim();
     const { ok, data } = await apiFetch('/approve', { method: 'POST', body: JSON.stringify({ order_id: orderId, decision, note }) });
-    showToast(ok ? `Order #${orderId} ${decision}ed` : (data.detail || 'Failed'), !ok);
+    showToast(ok ? `Order #${orderId} ${decision}ed.` : (data.detail || 'Failed'), !ok);
     refreshAllStaffViews();
     refreshCustomerOrders();
 }
@@ -618,29 +810,39 @@ async function decideGeneric(approvalId, decision) {
     refreshAllStaffViews();
 }
 
-// ==================== ORDERS & KDS ====================
+// ==================== LIVE ORDERS ====================
+function setOrderFilter(f) {
+    selectedOrderFilter = f;
+    document.querySelectorAll('#orderStatusFilters .filter-pill').forEach(p => p.classList.toggle('active', p.dataset.filter === f));
+    renderOrdersList();
+}
+
 async function refreshOrders() {
     const el = document.getElementById('ordersList');
     const { ok, data } = await apiFetch('/orders');
-    if (!ok) {
-        el.innerHTML = `<div class="empty-state">${escapeHtml(data.detail || 'Staff login required.')}</div>`;
-        return;
-    }
-    el.innerHTML = (data.orders || []).map(o => `
-        <div class="op-card">
-            <div class="op-card-header">
-                <strong>Order #${o.order_id} • ${money(o.final_total)} ${o.table_number ? `(Table ${escapeHtml(o.table_number)})` : `(${escapeHtml(o.order_type)})`}</strong>
-                <div>${statusBadge(o.status)} ${statusBadge(o.payment_status)}</div>
+    if (!ok) { el.innerHTML = emptyBox('fa-lock', escapeHtml(data.detail || 'Sign in as staff to view all orders.')); return; }
+    cachedOrders = data.orders || [];
+    renderOrdersList();
+}
+
+function renderOrdersList() {
+    const el = document.getElementById('ordersList');
+    const list = selectedOrderFilter === 'ALL' ? cachedOrders : cachedOrders.filter(o => o.status === selectedOrderFilter);
+    el.innerHTML = list.map(o => `
+        <div class="op-card ${o.status === 'PENDING_APPROVAL' ? 'pending' : (o.status === 'CANCELLED' ? 'critical' : 'ok')}">
+            <div class="op-top">
+                <div><div class="op-title">Order #${o.order_id} • ${money(o.final_total)}</div><div class="op-sub">${escapeHtml(o.order_type)}${o.table_number ? ` • Table ${escapeHtml(o.table_number)}` : ''} • ${escapeHtml(o.customer_thread_id)}</div></div>
+                <div style="display:flex;gap:5px;flex-wrap:wrap;">${statusBadge(o.status)} ${statusBadge(o.payment_status)}</div>
             </div>
-            <div style="font-size:0.8rem;">${o.items.map(i => `${escapeHtml(i.name)} x${i.qty}`).join(', ')}</div>
-            <div style="font-size:0.72rem;color:var(--text-muted);">Session: ${escapeHtml(o.customer_thread_id)} | Subtotal: ${money(o.subtotal)} | Tax: ${money(o.tax_amount)} | Disc: ${money(o.discount_amount)}${o.delay_minutes ? ` | Est Delay: ${o.delay_minutes}m` : ''}</div>
-            ${o.manager_note ? `<div style="font-size:0.75rem;color:var(--warning);">Note: ${escapeHtml(o.manager_note)}</div>` : ''}
+            <div class="op-items">${o.items.map(i => `${escapeHtml(i.name)} <strong>×${i.qty}</strong>`).join(' • ')}</div>
+            <div class="muted-xs">Subtotal ${money(o.subtotal)} • Tax ${money(o.tax_amount)} • Disc ${money(o.discount_amount)}${o.delay_minutes ? ` • Est Delay ${o.delay_minutes}m` : ''}</div>
+            ${o.manager_note ? `<div class="op-note">${escapeHtml(o.manager_note)}</div>` : ''}
             <div class="op-actions">
-                ${['APPROVED', 'READY'].includes(o.status) ? `<button class="btn btn-success btn-small" onclick="kitchenMove(${o.order_id}, 'DELIVERED')">Mark Delivered</button>` : ''}
-                ${['PENDING_APPROVAL', 'APPROVED', 'ACCEPTED', 'PREPARING', 'READY', 'CANCEL_REQUESTED'].includes(o.status) ? `<button class="btn btn-danger btn-small" onclick="staffCancel(${o.order_id})">Cancel</button>` : ''}
+                ${['APPROVED', 'READY'].includes(o.status) ? `<button class="btn btn-success btn-sm" onclick="kitchenMove(${o.order_id}, 'DELIVERED')"><i class="fa-solid fa-truck"></i> Mark Delivered</button>` : ''}
+                ${['PENDING_APPROVAL', 'APPROVED', 'ACCEPTED', 'PREPARING', 'READY', 'CANCEL_REQUESTED'].includes(o.status) ? `<button class="btn btn-danger btn-sm" onclick="staffCancel(${o.order_id})"><i class="fa-solid fa-ban"></i> Cancel</button>` : ''}
             </div>
         </div>
-    `).join('') || '<div class="empty-state">No orders yet.</div>';
+    `).join('') || emptyBox('fa-receipt', 'No orders matching this filter.');
 }
 
 async function staffCancel(orderId) {
@@ -652,37 +854,37 @@ async function staffCancel(orderId) {
     refreshCustomerOrders();
 }
 
+// ==================== KITCHEN (KDS) ====================
 async function loadKitchen() {
     const el = document.getElementById('kitchenOrdersList');
     const ingEl = document.getElementById('ingredientsList');
     const [kRes, iRes] = await Promise.all([apiFetch('/kitchen/orders'), apiFetch('/ingredients')]);
-    if (!kRes.ok) {
-        el.innerHTML = `<div class="empty-state">${escapeHtml(kRes.data.detail || 'Kitchen login required.')}</div>`;
-        return;
-    }
+    if (!kRes.ok) { el.innerHTML = emptyBox('fa-lock', escapeHtml(kRes.data.detail || 'Sign in as Kitchen, Manager, or Admin.')); ingEl.innerHTML = ''; return; }
+
     el.innerHTML = (kRes.data.orders || []).map(o => `
-        <div class="op-card">
-            <div class="op-card-header">
-                <strong>Order #${o.order_id} (${escapeHtml(o.order_type)}${o.table_number ? ` ${escapeHtml(o.table_number)}` : ''})</strong>
+        <div class="kds-card ${o.status.toLowerCase()}">
+            <div class="op-top">
+                <div><div class="op-title">Order #${o.order_id}</div><div class="op-sub">${escapeHtml(o.order_type)}${o.table_number ? ` • Table ${escapeHtml(o.table_number)}` : ''}</div></div>
                 ${statusBadge(o.status)}
             </div>
-            <div style="font-size:0.84rem;">${o.items.map(i => `${escapeHtml(i.name)} <strong>x${i.qty}</strong>`).join(' • ')}</div>
+            <ul class="kds-items-list">${o.items.map(i => `<li><span>${escapeHtml(i.name)}</span><span class="kds-qty">×${i.qty}</span></li>`).join('')}</ul>
+            ${o.delay_minutes ? `<div class="op-note">Est. Delay: ${o.delay_minutes}m (${escapeHtml(o.delay_reason || '')})</div>` : ''}
             <div class="op-actions">
-                ${['APPROVED', 'CONFIRMED'].includes(o.status) ? `<button class="btn btn-info btn-small" onclick="kitchenMove(${o.order_id}, 'ACCEPTED')">Accept</button>` : ''}
-                ${['APPROVED', 'CONFIRMED', 'ACCEPTED'].includes(o.status) ? `<button class="btn btn-warning btn-small" onclick="kitchenMove(${o.order_id}, 'PREPARING')">Start Cooking</button>` : ''}
-                ${o.status === 'PREPARING' ? `<button class="btn btn-success btn-small" onclick="kitchenMove(${o.order_id}, 'READY')">Mark Ready</button>` : ''}
-                ${o.status === 'READY' ? `<button class="btn btn-success btn-small" onclick="kitchenMove(${o.order_id}, 'SERVED')">Mark Served</button>` : ''}
-                ${['SERVED', 'DELIVERED'].includes(o.status) ? `<button class="btn btn-primary btn-small" onclick="kitchenMove(${o.order_id}, 'COMPLETED')">Complete</button>` : ''}
-                <button class="btn btn-small" onclick="reportDelay(${o.order_id})">Delay</button>
+                ${['APPROVED', 'CONFIRMED'].includes(o.status) ? `<button class="btn btn-info btn-sm" onclick="kitchenMove(${o.order_id}, 'ACCEPTED')">Accept</button>` : ''}
+                ${['APPROVED', 'CONFIRMED', 'ACCEPTED'].includes(o.status) ? `<button class="btn btn-warning btn-sm" onclick="kitchenMove(${o.order_id}, 'PREPARING')">Start Cooking</button>` : ''}
+                ${o.status === 'PREPARING' ? `<button class="btn btn-success btn-sm" onclick="kitchenMove(${o.order_id}, 'READY')">Mark Ready</button>` : ''}
+                ${o.status === 'READY' ? `<button class="btn btn-success btn-sm" onclick="kitchenMove(${o.order_id}, 'SERVED')">Served</button>` : ''}
+                ${['SERVED', 'DELIVERED'].includes(o.status) ? `<button class="btn btn-primary btn-sm" onclick="kitchenMove(${o.order_id}, 'COMPLETED')">Complete</button>` : ''}
+                <button class="btn btn-ghost btn-sm" onclick="reportDelay(${o.order_id})"><i class="fa-regular fa-clock"></i> Delay</button>
             </div>
         </div>
-    `).join('') || '<div class="empty-state">Kitchen queue is clear.</div>';
+    `).join('') || emptyBox('fa-fire-burner', 'Kitchen queue is clear — no active cooking tickets.');
 
     if (iRes.ok) {
         ingEl.innerHTML = (iRes.data.ingredients || []).map(ing => `
-            <div class="compact-row">
-                <span>${escapeHtml(ing.name)} (${ing.qty_on_hand} ${escapeHtml(ing.unit)})</span>
-                <button class="btn btn-small ${ing.is_available ? 'btn-danger' : 'btn-success'}" onclick="toggleIng(${ing.ingredient_id}, ${!ing.is_available})">${ing.is_available ? 'Mark Out' : 'Mark Available'}</button>
+            <div class="ing-chip">
+                <span><strong>${escapeHtml(ing.name)}</strong><span class="muted-xs">${ing.qty_on_hand} ${escapeHtml(ing.unit)}</span></span>
+                <button class="btn btn-sm ${ing.is_available ? 'btn-danger' : 'btn-success'}" onclick="toggleIng(${ing.ingredient_id}, ${!ing.is_available})">${ing.is_available ? 'Out' : 'Avail'}</button>
             </div>
         `).join('');
     }
@@ -711,43 +913,141 @@ async function toggleIng(id, avail) {
     loadKitchen();
 }
 
+// ==================== TABLES ====================
+async function loadTables() {
+    const el = document.getElementById('tablesGrid');
+    const { ok, data } = await apiFetch('/tables');
+    if (!ok) return;
+    const isStaff = currentUser && ['STAFF', 'MANAGER', 'ADMIN'].includes(currentUser.role);
+    el.innerHTML = (data.tables || []).map(t => `
+        <div class="table-tile ${t.status.toLowerCase()}">
+            <div class="table-icon"><i class="fa-solid fa-chair"></i></div>
+            <div class="table-num">${escapeHtml(t.table_number)}</div>
+            <div class="muted-xs">${t.capacity} Seats</div>
+            ${statusBadge(t.status)}
+            ${t.current_order_id ? `<div class="muted-xs">Order #${t.current_order_id}</div>` : ''}
+            ${isStaff && t.status !== 'AVAILABLE' ? `<button class="btn btn-ghost btn-sm" onclick="releaseTable('${escapeHtml(t.table_number)}')">Release</button>` : ''}
+        </div>
+    `).join('');
+}
+
+async function releaseTable(tnum) {
+    const { ok, data } = await apiFetch(`/tables/${encodeURIComponent(tnum)}/release`, { method: 'POST' });
+    showToast(data.message || data.detail, !ok);
+    loadTables();
+}
+
+// ==================== PAYMENTS & REFUNDS ====================
+async function loadPayments() {
+    const banner = document.getElementById('paymentsBanner');
+    const rEl = document.getElementById('refundsList');
+    const pBody = document.getElementById('paymentsTableBody');
+
+    const cfg = await apiFetch('/payments/config');
+    if (cfg.ok && banner) {
+        const d = cfg.data;
+        banner.innerHTML = `
+            <div class="pay-banner">
+                <div>
+                    <strong><i class="fa-solid fa-building-columns"></i> Receiving UPI ID:</strong> <code>${escapeHtml(d.upi_vpa)}</code> (${escapeHtml(d.upi_payee_name)})
+                    <span class="muted-xs">Dynamic QR per order • Cash at Counter enabled • Razorpay: ${d.razorpay_enabled ? 'ACTIVE' : 'Optional (not configured)'}</span>
+                </div>
+                <span class="badge badge-ok">${escapeHtml((d.modes || []).join(' • '))}</span>
+            </div>
+        `;
+    }
+
+    const [pRes, rRes] = await Promise.all([apiFetch('/payments'), apiFetch('/refunds')]);
+    if (!pRes.ok) {
+        rEl.innerHTML = '';
+        pBody.innerHTML = `<tr><td colspan="7">${emptyBox('fa-lock', escapeHtml(pRes.data.detail || 'Sign in as Staff, Manager, or Admin.'))}</td></tr>`;
+        return;
+    }
+
+    rEl.innerHTML = (rRes.ok ? (rRes.data.refunds || []) : []).filter(r => r.status === 'REFUND_PENDING').map(r => `
+        <div class="op-card pending">
+            <div class="op-top"><div><div class="op-title">Refund #${r.refund_id} • ${money(r.amount)}</div><div class="op-sub">Order #${r.order_id} • ${escapeHtml(r.reason)}</div></div>${statusBadge(r.status)}</div>
+            <div class="op-actions">
+                <button class="btn btn-danger btn-sm" onclick="decideRefund(${r.refund_id}, 'reject')">Reject</button>
+                <button class="btn btn-success btn-sm" onclick="decideRefund(${r.refund_id}, 'approve')">Approve Refund</button>
+            </div>
+        </div>
+    `).join('');
+
+    pBody.innerHTML = (pRes.data.payments || []).map(p => {
+        const pending = ['PAYMENT_PENDING', 'CASH_DUE_AT_COUNTER', 'PAYMENT_EXPIRED'].includes(p.status);
+        const btnLabel = p.provider === 'CASH_COUNTER' ? 'Cash Collected' : 'Verify & Paid';
+        return `
+            <tr>
+                <td><code>${escapeHtml(p.transaction_ref)}</code></td>
+                <td>#${p.order_id}</td>
+                <td>${escapeHtml(p.provider)}</td>
+                <td><strong>${money(p.amount)}</strong></td>
+                <td>${p.utr_ref ? `<code>${escapeHtml(p.utr_ref)}</code>` : '—'}${p.verified_by ? `<span class="muted-xs">by ${escapeHtml(p.verified_by)}</span>` : ''}</td>
+                <td>${statusBadge(p.status)}</td>
+                <td>${pending ? `<div style="display:flex;gap:5px;"><button class="btn btn-success btn-sm" onclick="reconcilePay(${p.payment_id}, 'PAID', '${escapeHtml(p.utr_ref || '')}')">${btnLabel}</button><button class="btn btn-danger btn-sm" onclick="reconcilePay(${p.payment_id}, 'PAYMENT_FAILED', '')">Fail</button></div>` : '—'}</td>
+            </tr>
+        `;
+    }).join('') || `<tr><td colspan="7">${emptyBox('fa-indian-rupee-sign', 'No payment transactions yet.')}</td></tr>`;
+}
+
+async function decideRefund(id, decision) {
+    const { ok, data } = await apiFetch(`/refunds/${id}/decide`, { method: 'POST', body: JSON.stringify({ decision, remarks: `${decision}d via dashboard` }) });
+    showToast(data.message || data.detail, !ok);
+    loadPayments();
+    loadAnalytics();
+}
+
+async function reconcilePay(id, finalStatus, existingUtr = '') {
+    if (finalStatus === 'PAID') {
+        if (!confirm(`Confirm ONLY if you actually received this money in your SBI bank/UPI app or cash counter!\n\nMark Payment #${id} as PAID?`)) return;
+    }
+    const { ok, data } = await apiFetch(`/payments/${id}/reconcile`, { method: 'POST', body: JSON.stringify({ final_status: finalStatus, utr_ref: existingUtr || null }) });
+    showToast(data.message || data.detail, !ok);
+    loadPayments();
+    loadAnalytics();
+    refreshCustomerOrders();
+}
+
 // ==================== COMPLAINTS & FOOD SAFETY ====================
 async function loadComplaints() {
     const incEl = document.getElementById('foodSafetyList');
     const compEl = document.getElementById('complaintsList');
     const [cRes, iRes] = await Promise.all([apiFetch('/complaints'), apiFetch('/food-safety-incidents')]);
-    if (!cRes.ok) {
-        compEl.innerHTML = `<div class="empty-state">${escapeHtml(cRes.data.detail || 'Manager/Admin login required.')}</div>`;
-        return;
-    }
+    if (!cRes.ok) { incEl.innerHTML = ''; compEl.innerHTML = emptyBox('fa-lock', escapeHtml(cRes.data.detail || 'Sign in as Manager or Admin.')); return; }
+
+    const openInc = (iRes.data.incidents || []).filter(i => i.status === 'OPEN').length;
+    updateNavBadge('navSafetyBadge', openInc);
+
     incEl.innerHTML = (iRes.data.incidents || []).map(inc => `
         <div class="op-card critical">
-            <div class="op-card-header">
-                <strong>🚨 Incident #${inc.incident_id}: ${escapeHtml(inc.incident_type)} — ${escapeHtml(inc.item_name)} (x${inc.affected_qty})</strong>
+            <div class="op-top">
+                <div><div class="op-title">🚨 Incident #${inc.incident_id}: ${escapeHtml(inc.incident_type)}</div><div class="op-sub">${escapeHtml(inc.item_name)} (×${inc.affected_qty}) • Order #${inc.order_id || 'N/A'}</div></div>
                 ${statusBadge(inc.status)}
             </div>
-            <div style="font-size:0.78rem;">Order #${inc.order_id || 'N/A'} • Quarantined: <strong>${inc.batch_quarantined ? 'YES' : 'NO'}</strong> • ${escapeHtml(inc.action_taken)}</div>
+            <div class="op-items">Batch Quarantined: <strong>${inc.batch_quarantined ? 'YES (Stopped Serving)' : 'NO'}</strong></div>
+            <div class="muted-xs">${escapeHtml(inc.action_taken)}</div>
         </div>
     `).join('');
 
     compEl.innerHTML = (cRes.data.complaints || []).map(c => `
-        <div class="op-card ${c.severity === 'CRITICAL' ? 'critical' : ''}">
-            <div class="op-card-header">
-                <strong>Complaint #${c.complaint_id} (Order #${c.order_id || 'N/A'}) • ${escapeHtml(c.category)}</strong>
-                <div>${statusBadge(c.severity)} ${statusBadge(c.status)}</div>
+        <div class="op-card ${c.severity === 'CRITICAL' ? 'critical' : 'pending'}">
+            <div class="op-top">
+                <div><div class="op-title">Complaint #${c.complaint_id} • ${escapeHtml(c.category)}</div><div class="op-sub">Order #${c.order_id || 'N/A'} • ${escapeHtml(c.thread_id)}</div></div>
+                <div style="display:flex;gap:5px;">${statusBadge(c.severity)} ${statusBadge(c.status)}</div>
             </div>
-            <div style="font-size:0.8rem;">${escapeHtml(c.description)}</div>
-            <div style="font-size:0.74rem;color:var(--text-muted);">Affected: ${escapeHtml(c.affected_item || 'Unspecified')} x${c.affected_qty} (${money(c.affected_amount)}) | Session: ${escapeHtml(c.thread_id)}</div>
+            <div class="op-items">${escapeHtml(c.description)}</div>
+            <div class="muted-xs">Affected: ${escapeHtml(c.affected_item || 'Unspecified')} ×${c.affected_qty} (<strong>${money(c.affected_amount)}</strong>)</div>
             ${c.status !== 'RESOLVED' && c.status !== 'CLOSED_REJECTED' ? `
                 <div class="op-actions">
-                    <button class="btn btn-warning btn-small" onclick="resolveComp(${c.complaint_id}, 'REPLACEMENT')">Replacement</button>
-                    <button class="btn btn-success btn-small" onclick="resolveComp(${c.complaint_id}, 'PARTIAL_REFUND')">Partial Refund</button>
-                    <button class="btn btn-danger btn-small" onclick="resolveComp(${c.complaint_id}, 'FULL_REFUND')">Full Refund</button>
-                    <button class="btn btn-small" onclick="resolveComp(${c.complaint_id}, 'REJECT')">Reject</button>
+                    <button class="btn btn-warning btn-sm" onclick="resolveComp(${c.complaint_id}, 'REPLACEMENT')">Replacement</button>
+                    <button class="btn btn-success btn-sm" onclick="resolveComp(${c.complaint_id}, 'PARTIAL_REFUND')">Partial Refund</button>
+                    <button class="btn btn-danger btn-sm" onclick="resolveComp(${c.complaint_id}, 'FULL_REFUND')">Full Refund</button>
+                    <button class="btn btn-ghost btn-sm" onclick="resolveComp(${c.complaint_id}, 'REJECT')">Reject</button>
                 </div>
-            ` : `<div style="font-size:0.74rem;color:var(--success);">Resolved: ${escapeHtml(c.manager_decision)} by ${escapeHtml(c.resolved_by || '')}</div>`}
+            ` : `<div style="font-size:0.76rem;color:var(--emerald);">Resolved: ${escapeHtml(c.manager_decision)} by ${escapeHtml(c.resolved_by || '')}</div>`}
         </div>
-    `).join('') || '<div class="empty-state">No complaints filed.</div>';
+    `).join('') || emptyBox('fa-shield-check', 'No customer complaints filed.');
 }
 
 async function resolveComp(id, decision) {
@@ -760,122 +1060,34 @@ async function resolveComp(id, decision) {
     loadApprovals();
 }
 
-// ==================== PAYMENTS & REFUNDS ====================
-async function loadPayments() {
-    const rEl = document.getElementById('refundsList');
-    const pEl = document.getElementById('paymentsList');
-    const [pRes, rRes] = await Promise.all([apiFetch('/payments'), apiFetch('/refunds')]);
-    if (!pRes.ok) {
-        pEl.innerHTML = `<div class="empty-state">${escapeHtml(pRes.data.detail || 'Manager/Admin login required.')}</div>`;
-        return;
-    }
-    rEl.innerHTML = (rRes.data.refunds || []).map(r => `
-        <div class="op-card ${r.status === 'REFUND_PENDING' ? 'pending' : ''}">
-            <div class="op-card-header">
-                <strong>Refund #${r.refund_id} (Order #${r.order_id}) — ${money(r.amount)}</strong>
-                ${statusBadge(r.status)}
-            </div>
-            <div style="font-size:0.78rem;">${escapeHtml(r.reason)}</div>
-            ${r.status === 'REFUND_PENDING' ? `
-                <div class="op-actions">
-                    <button class="btn btn-danger btn-small" onclick="decideRefund(${r.refund_id}, 'reject')">Reject</button>
-                    <button class="btn btn-success btn-small" onclick="decideRefund(${r.refund_id}, 'approve')">Approve (Sandbox)</button>
-                </div>
-            ` : `<div style="font-size:0.72rem;color:var(--text-muted);">Ref: ${escapeHtml(r.transaction_ref || r.failure_reason || '')}</div>`}
-        </div>
-    `).join('');
-
-    pEl.innerHTML = (pRes.data.payments || []).map(p => {
-        const isPendingVerify = ['PAYMENT_PENDING', 'CASH_DUE_AT_COUNTER', 'PAYMENT_EXPIRED'].includes(p.status);
-        const btnLabel = p.provider === 'CASH_COUNTER' ? 'Cash Collected' : 'Verify & Mark Paid';
-        const utrHtml = p.utr_ref ? ` • UTR: <code>${escapeHtml(p.utr_ref)}</code>` : '';
-        return `
-        <div class="compact-row">
-            <span>
-                <strong>${escapeHtml(p.transaction_ref)}</strong> • Order #${p.order_id} • <strong>${money(p.amount)}</strong> (${escapeHtml(p.provider)})${utrHtml}
-                ${p.verified_by ? `<div style="font-size:0.68rem;color:var(--success);">Verified by ${escapeHtml(p.verified_by)}</div>` : ''}
-            </span>
-            <span style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
-                ${statusBadge(p.status)}
-                ${isPendingVerify ? `<button class="btn btn-success btn-small" onclick="reconcilePay(${p.payment_id}, 'PAID', '${escapeHtml(p.utr_ref || '')}')">${btnLabel}</button>` : ''}
-                ${isPendingVerify ? `<button class="btn btn-danger btn-small" onclick="reconcilePay(${p.payment_id}, 'PAYMENT_FAILED', '')">Failed</button>` : ''}
-            </span>
-        </div>
-    `;
-    }).join('') || '<div class="empty-state">No payments yet.</div>';
-}
-
-async function decideRefund(id, decision) {
-    const { ok, data } = await apiFetch(`/refunds/${id}/decide`, { method: 'POST', body: JSON.stringify({ decision, remarks: `${decision}d via dashboard` }) });
-    showToast(data.message || data.detail, !ok);
-    loadPayments();
-    loadAnalytics();
-}
-
-async function reconcilePay(id, finalStatus, existingUtr = '') {
-    let utr = existingUtr;
-    if (finalStatus === 'PAID') {
-        const confirmed = confirm(`ONLY confirm if you ACTUALLY received this money in your SBI bank/UPI app or cash counter!\n\nMark Payment #${id} as PAID?`);
-        if (!confirmed) return;
-    }
-    const { ok, data } = await apiFetch(`/payments/${id}/reconcile`, { method: 'POST', body: JSON.stringify({ final_status: finalStatus, utr_ref: utr || null }) });
-    showToast(data.message || data.detail, !ok);
-    loadPayments();
-    loadAnalytics();
-    refreshCustomerOrders();
-}
-
-// ==================== TABLES ====================
-async function loadTables() {
-    const el = document.getElementById('tablesGrid');
-    const { ok, data } = await apiFetch('/tables');
-    if (!ok) return;
-    const isStaff = currentUser && ['STAFF', 'MANAGER', 'ADMIN'].includes(currentUser.role);
-    el.innerHTML = (data.tables || []).map(t => `
-        <div class="table-tile ${t.status.toLowerCase()}">
-            <strong>${escapeHtml(t.table_number)}</strong>
-            <div style="font-size:0.74rem;color:var(--text-muted);">${t.capacity} seats</div>
-            <div>${statusBadge(t.status)}</div>
-            ${t.current_order_id ? `<div style="font-size:0.74rem;">Order #${t.current_order_id}</div>` : ''}
-            ${isStaff && t.status !== 'AVAILABLE' ? `<button class="btn btn-small" onclick="releaseTable('${escapeHtml(t.table_number)}')">Release</button>` : ''}
-        </div>
-    `).join('');
-}
-
-async function releaseTable(tnum) {
-    const { ok, data } = await apiFetch(`/tables/${encodeURIComponent(tnum)}/release`, { method: 'POST' });
-    showToast(data.message || data.detail, !ok);
-    loadTables();
-}
-
-// ==================== ADMIN & DIAGRAM ====================
+// ==================== ADMIN & GRAPH ====================
 async function renderDiagram() {
     const el = document.getElementById('mermaidDiagram');
-    if (!window.mermaid) return;
+    if (!window.mermaid || !el) return;
     const { ok, data } = await apiFetch('/diagram');
     if (!ok || !data.mermaid) return;
     try {
         el.removeAttribute('data-processed');
         el.textContent = data.mermaid;
         await mermaid.run({ nodes: [el] });
-    } catch (e) {
-        el.innerHTML = '<span style="color:var(--danger);">Diagram render failed.</span>';
+    } catch (_) {
+        el.innerHTML = '<span style="color:var(--rose);">Diagram render failed.</span>';
     }
 }
 
 async function loadAdminData() {
     const [cRes, sRes, aRes] = await Promise.all([apiFetch('/customers'), apiFetch('/settings'), apiFetch('/audit-logs?limit=40')]);
-    document.getElementById('customersList').innerHTML = cRes.ok
-        ? (cRes.data.customers || []).map(c => `<div class="compact-row"><span><strong>${escapeHtml(c.name)}</strong> (${escapeHtml(c.external_ref)})</span><span>${c.order_count} orders • ${money(c.total_spent)}</span></div>`).join('') || '<div class="empty-state">No customers yet.</div>'
-        : '<div class="empty-state">Manager/Admin login required.</div>';
+    document.getElementById('customersBody').innerHTML = cRes.ok
+        ? (cRes.data.customers || []).map(c => `<tr><td><strong>${escapeHtml(c.name)}</strong></td><td><code>${escapeHtml(c.external_ref)}</code></td><td>${c.order_count}</td><td>${money(c.total_spent)}</td></tr>`).join('') || `<tr><td colspan="4">${emptyBox('fa-users', 'No customers yet.')}</td></tr>`
+        : `<tr><td colspan="4">${emptyBox('fa-lock', 'Manager/Admin login required.')}</td></tr>`;
 
-    document.getElementById('settingsList').innerHTML = sRes.ok
-        ? Object.entries(sRes.data.settings || {}).map(([k, v]) => `<div class="compact-row"><span><code>${escapeHtml(k)}</code></span><span><strong>${escapeHtml(String(v))}</strong></span></div>`).join('')
-        : '<div class="empty-state">Manager/Admin login required.</div>';
+    document.getElementById('settingsBody').innerHTML = sRes.ok
+        ? Object.entries(sRes.data.settings || {}).map(([k, v]) => `<tr><td><code>${escapeHtml(k)}</code></td><td><strong>${escapeHtml(String(v))}</strong></td></tr>`).join('')
+        : `<tr><td colspan="2">${emptyBox('fa-lock', 'Manager/Admin login required.')}</td></tr>`;
 
-    document.getElementById('auditLogsList').innerHTML = aRes.ok
-        ? (aRes.data.logs || []).map(l => `<div class="compact-row"><span><strong>${escapeHtml(l.action)}</strong> • ${escapeHtml(l.entity_type)}#${escapeHtml(l.entity_id)}</span><span style="color:var(--text-muted);">${escapeHtml(l.actor)} (${escapeHtml(l.actor_role)})</span></div>`).join('') || '<div class="empty-state">No audit logs yet.</div>'
-        : '<div class="empty-state">Manager/Admin login required.</div>';
+    document.getElementById('auditLogsBody').innerHTML = aRes.ok
+        ? (aRes.data.logs || []).map(l => `<tr><td><strong>${escapeHtml(l.action)}</strong></td><td>${escapeHtml(l.entity_type)}#${escapeHtml(l.entity_id)}</td><td>${escapeHtml(l.actor)}</td><td>${statusBadge(l.actor_role)}</td><td class="muted-xs">${new Date(l.created_at).toLocaleString()}</td></tr>`).join('') || `<tr><td colspan="5">${emptyBox('fa-list', 'No audit logs yet.')}</td></tr>`
+        : `<tr><td colspan="5">${emptyBox('fa-lock', 'Manager/Admin login required.')}</td></tr>`;
 }
 
 async function resetSystem() {
